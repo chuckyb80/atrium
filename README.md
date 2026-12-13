@@ -1,0 +1,99 @@
+# Atrium
+
+An open-source, self-hosted architectural design tool for the browser. Describe a building in
+plain words (or trace a plan image), and Atrium generates one connected building model. Plans,
+elevations, sections, a site plan, schedules and a 3D model are all derived from that model, so
+when you edit a wall, every drawing and export follows.
+
+Licensed under the **GNU AGPL-3.0-or-later** (see `LICENSE`).
+
+## What it does
+
+- **Brief → building.** Type "Three bedroom two storey family house with a study" and get
+  levels, walls, doors, windows, a stair and named rooms. It works offline with a built-in
+  planner. With an Anthropic credential, Claude reads freer briefs and can trace walls from a
+  plan image.
+- **Plan editor.** Draw walls with end, angle, on-wall and grid snapping. Drag walls and nodes
+  (joined walls stay attached). Place doors and windows, name rooms, and measure. Undo/redo
+  goes 200 steps back, and the project autosaves in the browser.
+- **Rooms are found, not drawn.** Rooms come from the wall graph, so splitting a room with a
+  wall gives you two rooms with live net areas.
+- **Drawings board.** Plans, four elevations, two sections and the site plan, with ISO 128
+  line weights, AIA layers, dimension chains, door swings and stairs.
+- **Checks.** Flags openings outside walls, heads above the ceiling, rooms you can't reach
+  through doors, and tiny rooms.
+- **Exports.** PDF drawing set (A3 sheets with title blocks), **IFC4** (spaces, storeys,
+  walls with voids, doors, windows, slabs and roof; validated with web-ifc), **DXF R12**
+  (validated with ezdxf), SVG and glTF (.glb).
+- **3D.** A three.js model with shadows and a "show up to level" cutaway.
+
+## Run it
+
+Needs Node 20 or later.
+
+```powershell
+npm install
+npm run build
+npm start
+```
+
+Then open http://localhost:5180. For development, run `npm start` and `npm run dev` side by
+side. Vite serves the UI and sends `/api` requests to port 5180.
+
+With Docker:
+
+```powershell
+docker build -t atrium .
+docker run -p 5180:5180 -v atrium-data:/data atrium
+```
+
+### Settings (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `5180` | HTTP port |
+| `ATRIUM_DATA` | `data/projects` | Where server-saved projects are kept (JSON files) |
+| `ATRIUM_DIST` | `dist` | Built UI to serve |
+| `ATRIUM_MODEL` | `claude-opus-5-5` | Claude model for brief reading and tracing |
+| `ATRIUM_AI` | on | Set to `off` to force the offline planner |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_PROFILE` | none | Any of these turns the AI features on |
+
+To use the AI features on your own machine, sign in with `ant auth login` (or set
+`ANTHROPIC_API_KEY`) and start the server with `ANTHROPIC_PROFILE` set. API calls are billed
+to that account. Without a credential, everything except AI brief reading and AI tracing works
+offline.
+
+## Tests
+
+```powershell
+npm test
+```
+
+The suite covers room detection, the generator across six briefs (every result valid and
+reachable), editing, IFC parsing with web-ifc, and a DXF structure check. One test runs an
+`ezdxf` audit and needs Python with `pip install ezdxf`.
+
+`npx tsx scripts/samples.ts` writes example SVG, PDF, IFC, DXF and JSON files to `samples/`.
+
+## Known limits
+
+- DWG export is not built in. Export DXF and convert it with the free ODA File Converter if
+  you need DWG.
+- DXF uses R12, so walls appear as outlines without hatch fills.
+- No real-time collaboration yet. Projects save to the browser and to the server as files.
+- The AI endpoints follow the documented Anthropic SDK but have not been tested against the
+  live API.
+- The offline planner makes double-loaded rectangular layouts. Room areas land within about
+  8% of the brief (median), with larger misses on levels that absorb spare area.
+
+## Layout
+
+```
+src/model      building model, room detection, editing, checks
+src/generate   brief parser, layout generator, trace import
+src/drawing    renderer-neutral drawings: plan, elevation, section, site, SVG
+src/export     IFC4, DXF, PDF
+src/three      3D model builder
+src/app        React UI
+server         node:http server: static files, AI endpoints, project storage
+```
