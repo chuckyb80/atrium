@@ -1,0 +1,47 @@
+{
+  "name": "atrium",
+  "version": "0.1.0",
+  "description": "Open-source, self-hostable architectural workspace: one building model, live plans, sections, elevations, 3D, and IFC/DXF/PDF/glTF export.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p . && vite build",
+    "start": "tsx server/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "keywords": [
+    "architecture",
+    "bim",
+    "floor-plan",
+    "ifc",
+    "dxf",
+    "cad"
+  ],
+  "author": "",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "jspdf": "^4.2.1",
+    "polygon-clipping": "^0.15.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2",
+    "web-ifc": "^0.0.81"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
