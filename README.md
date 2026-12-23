@@ -32,6 +32,9 @@ Licensed under the **GNU AGPL-3.0-or-later** (see `LICENSE`).
 - **Exports.** PDF drawing set (A3 sheets with title blocks), **IFC4** (spaces, storeys,
   walls with voids, doors, windows, slabs and roof; validated with web-ifc), **DXF R12**
   (validated with ezdxf), SVG and glTF (.glb).
+- **Unreal Engine.** Export a ready-to-open Unreal project: the house, its lot, brooks, the sun
+  from the sun study, and cameras inside and out. Double-click it and the house builds itself; export
+  again after a change and it rebuilds, keeping whatever you added in Unreal.
 - **3D.** A three.js model with shadows and a "show up to level" cutaway.
 
 ## Run it
@@ -111,6 +114,19 @@ GitHub Actions runs all of this on every pull request.
   links) are read in feet of 0.3048 m.
 - The sun study assumes flat ground with no trees, hills or neighbouring buildings.
 
+## Unreal Engine
+
+Export → **Unreal Engine project (.zip)**, unzip, and double-click `AtriumHouse.uproject`. It needs
+Unreal Engine 5.9 (built and tested on 5.9.0; Unreal offers to convert for other versions). Without
+a browser: `npx tsx scripts/unreal-project.ts <out folder> [project.atrium.json] [date] [minutes] [zone]`.
+
+Atrium and Unreal stay separate programs that pass files. Epic's licence does not allow its engine to
+be combined with copyleft code such as Atrium's, so no Atrium code goes into the Unreal project. The
+two scripts that do go in it live in `integrations/unreal` under the **MIT License**. Keep it that way:
+contributions to that folder must be MIT, and must not copy from the rest of Atrium.
+
+Not carried over yet: stairs, sloped roofs and the slope of the ground.
+
 ## Layout
 
 ```
@@ -120,6 +136,7 @@ src/site       deeds, map files, placing the house, sun position
 src/drawing    renderer-neutral drawings: plan, elevation, section, site, SVG
 src/export     IFC4, DXF, PDF
 src/three      3D model builder
+integrations   Unreal Engine import scripts (MIT)
 src/app        React UI
 server         node:http server: static files, AI endpoints, project storage
 ```
