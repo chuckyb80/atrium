@@ -2,7 +2,7 @@
 // three's +y is up. Walls are split into solid pieces around openings rather than
 // boolean-cut, which is exact for rectangular openings and fast to rebuild live.
 import * as THREE from 'three';
-import { add, mul, norm, sub } from '../model/geometry';
+import { add, mul, norm, perp, sub } from '../model/geometry';
 import { endConnected, footprint, levelTopology } from '../model/topology';
 import type { Project, Vec2 } from '../model/types';
 
@@ -17,6 +17,9 @@ export const MATERIALS = {
   door: new THREE.MeshStandardMaterial({ color: 0xa47e55, roughness: 0.7 }),
   edge: new THREE.LineBasicMaterial({ color: 0x2a2a2a, transparent: true, opacity: 0.35 }),
 };
+
+// Names travel with glTF, so other tools can swap in their own materials.
+for (const [k, m] of Object.entries(MATERIALS)) m.name = `Atrium_${k[0].toUpperCase()}${k.slice(1)}`;
 
 const P = (v: Vec2, y: number) => new THREE.Vector3(v[0], y, -v[1]);
 
@@ -44,7 +47,13 @@ function slabMesh(rings: Vec2[], y: number, t: number, mat: THREE.Material) {
   return mesh;
 }
 
-export interface BuildOptions { upToLevel?: string; roof?: boolean; floors?: boolean }
+export interface BuildOptions {
+  upToLevel?: string;
+  roof?: boolean;
+  floors?: boolean;
+  /** Swing the doors open, for walking through. */
+  openDoors?: boolean;
+}
 
 export function buildModel(project: Project, opts: BuildOptions = {}): THREE.Group {
   const root = new THREE.Group();
@@ -86,7 +95,12 @@ export function buildModel(project: Project, opts: BuildOptions = {}): THREE.Gro
             g.add(box(0.05, o.height, 0.06, MATERIALS.frame, at(o0 + (o.width * i) / (o.panels ?? 1)), level.elevation + o.sill, angle, false));
           }
         } else {
-          g.add(box(o.width - 0.02, o.height - 0.01, 0.04, MATERIALS.door, c, level.elevation, angle));
+          const leaf = o.width - 0.02;
+          if (opts.openDoors) {
+            // Turned a right angle about its hinge, clear of the opening, on the side it swings to.
+            const side = o.swingSide === 'right' ? -1 : 1, hinge = at((o.hinge ?? 'start') === 'start' ? o0 : o1);
+            g.add(box(leaf, o.height - 0.01, 0.04, MATERIALS.door, add(hinge, mul(perp(d), side * (w.thickness / 2 + leaf / 2))), level.elevation, angle + Math.PI / 2));
+          } else g.add(box(leaf, o.height - 0.01, 0.04, MATERIALS.door, c, level.elevation, angle));
         }
         s = o1;
       }
