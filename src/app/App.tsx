@@ -179,6 +179,15 @@ export function App() {
     if (!currentModelGroup) { store.set({ view: '3d', status: 'Open the 3D view once, then export again' }); return; }
     new GLTFExporter().parse(currentModelGroup, (res) => download(`${base}.glb`, res as ArrayBuffer, 'model/gltf-binary'), (err) => alert(String(err)), { binary: true });
   }
+  async function exportUnreal() {
+    if (!project.walls.length) { store.set({ status: 'Draw or generate a building first' }); return; }
+    store.set({ status: 'Packing the Unreal project…' });
+    try {
+      const { unrealZip } = await import('./unreal');
+      download(`${base}-unreal.zip`, (await unrealZip(project, store.get().sun)) as BlobPart, 'application/zip');
+      store.set({ status: 'Unreal project saved. Unzip it and double-click AtriumHouse.uproject.' });
+    } catch (e) { store.set({ status: `Could not make the Unreal project: ${(e as Error).message}` }); }
+  }
   async function importUnderlay() {
     const f = await pickFile('image/*');
     if (!f) return;
@@ -233,6 +242,7 @@ export function App() {
           <button onClick={() => { const set = allDrawings(project, cuts); const d = set.plans[levels.findIndex((l) => l.id === levelId)]; download(`${base}-${d.id}.dxf`, toDxf([{ drawing: d, offset: [0, 0] }]), 'application/dxf'); }}>DXF, current plan</button>
           <button onClick={() => { const set = allDrawings(project, cuts); const d = set.plans[levels.findIndex((l) => l.id === levelId)]; download(`${base}-${d.id}.svg`, drawingToSvg(d, { mode: 'paper' }), 'image/svg+xml'); }}>SVG, current plan</button>
           <button onClick={exportGltf}>glTF 3D model (.glb)</button>
+          <button onClick={exportUnreal}>Unreal Engine project (.zip)</button>
         </Menu>
         <span className="spacer" />
         <div className="views">

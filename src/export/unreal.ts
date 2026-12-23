@@ -1,0 +1,144 @@
+// What Unreal Engine needs besides the 3D model: the lot, the sun and good places to
+// stand, already in Unreal's axes, so the import script only has to place things.
+// Atrium and Unreal stay separate programs that pass files (their licences do not mix).
+import { boxAdd, boxValid, emptyBox, norm, perp, pointInPolygon, sub } from '../model/geometry';
+import { levelTopology } from '../model/topology';
+import type { Project, Vec2 } from '../model/types';
+import { WATER } from '../drawing/site';
+import { buildingCentre, groundFootprint } from '../site/place';
+import { sunVector, type Sun } from '../site/sun';
+
+type V3 = [number, number, number];
+const r = (v: number) => Math.round(v * 1000) / 1000 || 0;
+
+/** Plan metres (x east, y north, z up) to Unreal centimetres: X is plan x, Y is plan -y, Z is up. */
+export const toUnreal = (p: Vec2, z = 0): V3 => [r(p[0] * 100), r(-p[1] * 100), r(z * 100)];
+
+export interface UnrealScene {
+  format: 'atrium-unreal';
+  version: 1;
+  name: string;
+  model: string;
+  /** Checks for the import: the model's size and middle, cm. */
+  bounds: { min: V3; max: V3 };
+  ground: number;
+  lot: V3[];
+  features: { name: string; closed: boolean; water: boolean; points: V3[] }[];
+  sun: { towards: V3; azimuth: number; elevation: number; label: string };
+  start: { at: V3; look: V3 };
+  cameras: { name: string; at: V3; look: V3; lens: number }[];
+}
+
+const EYE = 1.65;
+
+/** Outside the front door, facing it; or south of the building if no door leads out. */
+function frontDoor(project: Project): { at: Vec2; look: Vec2 } {
+  const g = [...project.levels].sort((a, b) => a.elevation - b.elevation)[0];
+  const out = levelTopology(project, g.id).exterior;
+  for (const o of project.openings) {
+    const w = project.walls.find((x) => x.id === o.wall), n = w && w.level === g.id && o.kind === 'door' ? out.get(w.id) : undefined;
+    if (!w || !n) continue;
+    const d = norm(sub(w.b, w.a)), c: Vec2 = [w.a[0] + d[0] * o.offset, w.a[1] + d[1] * o.offset];
+    return { at: [c[0] + n[0] * 4, c[1] + n[1] * 4], look: c };
+  }
+  const c = buildingCentre(project), b = groundFootprint(project).flat().reduce(boxAdd, emptyBox());
+  return { at: [c[0], (boxValid(b) ? b.minY : 0) - 5], look: c };
+}
+
+export function unrealScene(project: Project, sun: Sun | null, sunLabel: string): UnrealScene {
+  const levels = [...project.levels].sort((a, b) => a.elevation - b.elevation);
+  const b = groundFootprint(project).flat().reduce(boxAdd, emptyBox());
+  const box = boxValid(b) ? b : { minX: 0, minY: 0, maxX: 1, maxY: 1 };
+  const top = levels.at(-1)!.elevation + levels.at(-1)!.height, ground = levels[0].elevation - levels[0].slab;
+  const c = buildingCentre(project), half = Math.hypot(box.maxX - box.minX, box.maxY - box.minY) / 2;
+  const door = frontDoor(project), face = norm(sub(door.at, door.look));
+  // Without a place, afternoon light from over the viewer's left shoulder.
+  const s = sun && sun.elevation > 0 ? sun : { azimuth: (Math.atan2(face[0], face[1]) * 180) / Math.PI - project.site.north + 50, elevation: 38 };
+  const v = sunVector(s, project.site.north);
+
+  const cameras: UnrealScene['cameras'] = [];
+  const side = perp(face), far = half * 2.3 + 4;
+  const from = (f: number, g: number): Vec2 => [c[0] + (face[0] * f + side[0] * g) * far, c[1] + (face[1] * f + side[1] * g) * far];
+  const mid = (ground + top) / 2;
+  cameras.push({ name: 'Front corner', at: toUnreal(from(0.8, 0.6), ground + EYE), look: toUnreal(c, mid), lens: 28 });
+  cameras.push({ name: 'Front corner, other side', at: toUnreal(from(0.8, -0.6), ground + EYE), look: toUnreal(c, mid), lens: 28 });
+  cameras.push({ name: 'Back corner', at: toUnreal(from(-0.8, 0.6), ground + EYE), look: toUnreal(c, mid), lens: 28 });
+  cameras.push({ name: 'From above', at: toUnreal(from(0.9, 0.9), top + half * 1.3), look: toUnreal(c, ground), lens: 35 });
+  // Inside the four biggest rooms, from the corner that sees furthest.
+  const rooms = levels.flatMap((l) => levelTopology(project, l.id).rooms.map((x) => ({ l, x }))).filter(({ x }) => !/stair|hall/i.test(x.name)).sort((p, q) => q.x.netArea - p.x.netArea).slice(0, 4);
+  for (const { l, x } of rooms) {
+    const m: Vec2 = [x.net.reduce((a, p) => a + p[0], 0) / x.net.length, x.net.reduce((a, p) => a + p[1], 0) / x.net.length];
+    const corner = [...x.net].sort((p, q) => Math.hypot(q[0] - m[0], q[1] - m[1]) - Math.hypot(p[0] - m[0], p[1] - m[1]))[0];
+    const inward = norm(sub(m, corner)), at: Vec2 = [corner[0] + inward[0] * 0.45, corner[1] + inward[1] * 0.45];
+    if (!pointInPolygon(at, x.net)) continue;
+    cameras.push({ name: `${x.name} (${l.name})`, at: toUnreal(at, l.elevation + EYE), look: toUnreal([m[0] + inward[0], m[1] + inward[1]], l.elevation + 1.3), lens: 18 });
+  }
+
+  return {
+    format: 'atrium-unreal', version: 1, name: project.name, model: 'building.glb',
+    // Unreal's Y runs the other way, so the smallest Y is the plan's largest.
+    bounds: { min: toUnreal([box.minX, box.maxY], ground), max: toUnreal([box.maxX, box.minY], top) },
+    ground: r(ground * 100),
+    lot: project.site.boundary.map((p) => toUnreal(p, ground)),
+    features: (project.site.features ?? []).filter((f) => f.kind !== 'point').map((f) => ({ name: f.name, closed: f.kind === 'area', water: WATER.test(f.name), points: f.points.map((p) => toUnreal(p, ground)) })),
+    sun: { towards: [r(v[0]), r(v[2]), r(v[1])], azimuth: r(s.azimuth), elevation: r(s.elevation), label: sun && sun.elevation > 0 ? sunLabel : 'No date and place set: pleasant afternoon light' },
+    start: { at: toUnreal(door.at, ground + 1), look: toUnreal(door.look, ground + 1) },
+    cameras,
+  };
+}
+
+const UPROJECT = {
+  FileVersion: 3,
+  EngineAssociation: '5.9',
+  Category: '',
+  Description: 'Made by Atrium',
+  Plugins: ['PythonScriptPlugin', 'EditorScriptingUtilities', 'Interchange', 'InterchangeEditor'].map((Name) => ({ Name, Enabled: true })),
+};
+
+const ENGINE_INI = `[/Script/EngineSettings.GameMapsSettings]
+EditorStartupMap=/Game/Atrium/House.House
+GameDefaultMap=/Game/Atrium/House.House
+
+[/Script/Engine.RendererSettings]
+r.DynamicGlobalIlluminationMethod=1
+r.ReflectionMethod=1
+r.Shadow.Virtual.Enable=1
+r.GenerateMeshDistanceFields=True
+r.DefaultFeature.AutoExposure.ExtendDefaultLuminanceRange=True
+`;
+
+const readme = (s: UnrealScene) => `${s.name}, for Unreal Engine
+Made by Atrium
+
+1. Unzip this folder somewhere with a few GB free.
+2. Double-click AtriumHouse.uproject. It needs Unreal Engine 5.9. If you have
+   5.8 or a newer one, Unreal offers to use that instead.
+3. The first time is slow: Unreal prepares its shaders, then the house builds
+   itself on its lot. After that it opens quickly.
+4. Press Play (Alt+P) to go in. W A S D moves, the mouse looks, Esc stops.
+   The cameras are in the Outliner under Atrium > Cameras.
+
+Sun: ${s.sun.label}
+
+Changed the house in Atrium? Export again and unzip over this folder. The next
+time you open the project it rebuilds the house, and keeps anything you added
+yourself, such as furniture or trees.
+
+Not included yet: stairs, sloped roofs and the slope of the ground.
+A planning aid, not a construction document or a legal survey.
+`;
+
+/** Every file of a ready-to-open Unreal project, as path to bytes. */
+export function unrealProjectFiles(scene: UnrealScene, glb: Uint8Array, scripts: { importer: string; init: string; license: string }): Record<string, Uint8Array> {
+  const t = (s: string) => new TextEncoder().encode(s);
+  return {
+    'AtriumHouse.uproject': t(JSON.stringify(UPROJECT, null, 2)),
+    'Config/DefaultEngine.ini': t(ENGINE_INI),
+    'Content/Python/init_unreal.py': t(scripts.init),
+    'Content/Python/atrium_import.py': t(scripts.importer),
+    'Content/Python/LICENSE.txt': t(scripts.license),
+    'Atrium/scene.json': t(JSON.stringify(scene, null, 1)),
+    'Atrium/building.glb': glb,
+    'READ ME FIRST.txt': t(readme(scene).replace(/\n/g, '\r\n')),
+  };
+}

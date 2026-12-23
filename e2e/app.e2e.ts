@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { unzipSync } from 'fflate';
 import { readFileSync } from 'node:fs';
 
 /** Opens the app with the offline planner's three-bedroom house, failing on any console error. */
@@ -74,6 +75,13 @@ test('downloads every export', async ({ page }) => {
   await page.getByRole('button', { name: '3D', exact: true }).click(); // glTF is taken from the 3D view
   const glb = await grab(/glTF 3D model/);
   expect(glb.data.subarray(0, 4).toString()).toBe('glTF');
+  const unreal = await grab(/Unreal Engine project/);
+  expect(unreal.name).toMatch(/-unreal\.zip$/);
+  const files = unzipSync(unreal.data);
+  const file = (end: string) => files[Object.keys(files).find((k) => k.endsWith(end))!];
+  expect(Buffer.from(file('Atrium/building.glb')).subarray(0, 4).toString()).toBe('glTF');
+  expect(JSON.parse(Buffer.from(file('Atrium/scene.json')).toString()).format).toBe('atrium-unreal');
+  expect(Buffer.from(file('atrium_import.py')).toString()).toContain('SPDX-License-Identifier: MIT');
 });
 
 // A made-up lot. Real deeds and map files do not belong in this public repository.

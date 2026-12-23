@@ -1,7 +1,7 @@
 # Atrium: self-hosted build. The server is TypeScript run by tsx.
 FROM node:22-slim
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 RUN npm ci --ignore-scripts
 COPY . .
 RUN npm run build
