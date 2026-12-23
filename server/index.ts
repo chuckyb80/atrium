@@ -10,6 +10,9 @@ import { BriefSchema } from '../src/generate/brief';
 import { TraceSchema } from '../src/generate/trace';
 
 const PORT = Number(process.env.PORT ?? 5180);
+// This computer only, unless told otherwise. There are no accounts or passwords, and the AI
+// endpoints spend the owner's API credit, so reaching it from other machines is opt-in.
+const HOST = process.env.HOST ?? '127.0.0.1';
 const DIST = resolve(process.env.ATRIUM_DIST ?? 'dist');
 const DATA = resolve(process.env.ATRIUM_DATA ?? 'data/projects');
 const MODEL = process.env.ATRIUM_MODEL ?? 'claude-opus-5-5';
@@ -29,6 +32,10 @@ function send(res: ServerResponse, status: number, body: unknown, type = 'applic
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
+  // Browsers only let another website send this content type after asking the server first
+  // (a CORS preflight), and this server never says yes. Without the check, any page open in
+  // the owner's browser could post here and spend API credit.
+  if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw Object.assign(new Error('Send JSON (content-type: application/json)'), { status: 415 });
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
@@ -161,6 +168,6 @@ createServer(async (req, res) => {
     console.error(e);
     if (!res.headersSent) send(res, status, { error: message });
   }
-}).listen(PORT, () => {
-  console.log(`Atrium on http://localhost:${PORT}  (AI ${AI_ENABLED ? `on: ${MODEL}` : 'off'}, data in ${DATA})`);
+}).listen(PORT, HOST, () => {
+  console.log(`Atrium on http://localhost:${PORT}${HOST === '127.0.0.1' ? '' : ` (listening on ${HOST})`}  (AI ${AI_ENABLED ? `on: ${MODEL}` : 'off'}, data in ${DATA})`);
 });

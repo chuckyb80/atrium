@@ -44,13 +44,14 @@ With Docker:
 
 ```powershell
 docker build -t atrium .
-docker run -p 5180:5180 -v atrium-data:/data atrium
+docker run -p 127.0.0.1:5180:5180 -v atrium-data:/data atrium
 ```
 
 ### Settings (environment variables)
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `HOST` | `127.0.0.1` | Address to listen on. The default is this computer only. `0.0.0.0` opens it to your network |
 | `PORT` | `5180` | HTTP port |
 | `ATRIUM_DATA` | `data/projects` | Where server-saved projects are kept (JSON files) |
 | `ATRIUM_DIST` | `dist` | Built UI to serve |
@@ -63,6 +64,10 @@ To use the AI features on your own machine, sign in with `ant auth login` (or se
 to that account. Without a credential, everything except AI brief reading and AI tracing works
 offline.
 
+Atrium has no accounts or passwords. Anyone who can reach the port can read and overwrite saved
+projects, and use the AI features on your credit. Keep it on `127.0.0.1`, or put it behind a VPN
+(such as Tailscale) or a reverse proxy with a login before opening it up.
+
 ## Tests
 
 ```powershell
@@ -72,6 +77,12 @@ npm test
 The suite covers room detection, the generator across six briefs (every result valid and
 reachable), editing, IFC parsing with web-ifc, and a DXF structure check. One test runs an
 `ezdxf` audit and needs Python with `pip install ezdxf`.
+
+`npm run test:e2e` builds nothing itself: run `npm run build` first. It starts the server on a spare
+port and drives the real app in Chromium (generate, drag, draw, undo, reload, export). It needs
+`npx playwright install chromium` once.
+
+GitHub Actions runs all of this on every pull request.
 
 `npx tsx scripts/samples.ts` writes example SVG, PDF, IFC, DXF and JSON files to `samples/`.
 
