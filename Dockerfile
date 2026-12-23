@@ -5,7 +5,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY . .
 RUN npm run build
-ENV PORT=5180 ATRIUM_DATA=/data/projects NODE_ENV=production
+# Inside a container, listen on all interfaces so the published port works.
+ENV HOST=0.0.0.0 PORT=5180 ATRIUM_DATA=/data/projects NODE_ENV=production
 VOLUME /data
 EXPOSE 5180
 CMD ["npx", "tsx", "server/index.ts"]
