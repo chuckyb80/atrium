@@ -20,7 +20,14 @@ Licensed under the **GNU AGPL-3.0-or-later** (see `LICENSE`).
   wall gives you two rooms with live net areas.
 - **Drawings board.** Plans, four elevations, two sections and the site plan, with ISO 128
   line weights, AIA layers, dimension chains, door swings and stairs.
-- **Checks.** Flags openings outside walls, heads above the ceiling, rooms you can't reach
+- **Your real lot.** Paste the bearings from a deed ("thence N 41 degrees 22 minutes 9 seconds E
+  318.46 feet...") or open a KML, GPX, GeoJSON or Lot Mapper file. Atrium draws the lot, says how
+  well the deed closes and how its area compares with the one stated, then lets you drag and turn
+  the house on it with live distances to the line. Give it both, and it lays the deed's exact shape
+  over the mapped position. Nothing is sent to a map service.
+- **Sun study.** Real shadows for any date and clock time at the site, with sunrise, sunset and a
+  play button. Positions agree with NREL's solar algorithm to 0.02 degrees.
+- **Checks.** Flags the building crossing the lot line or your setback, openings outside walls, heads above the ceiling, rooms you can't reach
   through doors, and tiny rooms.
 - **Exports.** PDF drawing set (A3 sheets with title blocks), **IFC4** (spaces, storeys,
   walls with voids, doors, windows, slabs and roof; validated with web-ifc), **DXF R12**
@@ -74,7 +81,8 @@ projects, and use the AI features on your credit. Keep it on `127.0.0.1`, or put
 npm test
 ```
 
-The suite covers room detection, the generator across six briefs (every result valid and
+The suite covers deeds (200 random lots, round trip), map files, sun positions against 100 values
+from pvlib, room detection, the generator across six briefs (every result valid and
 reachable), editing, IFC parsing with web-ifc, and a DXF structure check. One test runs an
 `ezdxf` audit and needs Python with `pip install ezdxf`.
 
@@ -98,11 +106,17 @@ GitHub Actions runs all of this on every pull request.
 - The offline planner makes double-loaded rectangular layouts. Room areas land within about
   8% of the brief (median), with larger misses on levels that absorb spare area.
 
+- Lots are a planning aid, not a legal survey. Bearings are used as written; old deeds often use
+  magnetic north, which you can correct by hand or by adding a map file. Old units (chains, rods,
+  links) are read in feet of 0.3048 m.
+- The sun study assumes flat ground with no trees, hills or neighbouring buildings.
+
 ## Layout
 
 ```
 src/model      building model, room detection, editing, checks
 src/generate   brief parser, layout generator, trace import
+src/site       deeds, map files, placing the house, sun position
 src/drawing    renderer-neutral drawings: plan, elevation, section, site, SVG
 src/export     IFC4, DXF, PDF
 src/three      3D model builder

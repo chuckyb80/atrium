@@ -8,6 +8,7 @@ export interface SvgOptions {
   /** 'screen': hairline-stable strokes in CSS px. 'paper': stroke widths in metres for the given scale. */
   mode: 'screen' | 'paper';
   scale?: number;
+  /** Blank edge in metres; 10 mm on paper by default. */
   margin?: number;
   /** Highlight prims by layer (e.g. hide floor finishes). */
   hiddenLayers?: Set<string>;
@@ -51,9 +52,9 @@ export function primToSvg(p: Prim, o: SvgOptions): string {
 
 export function drawingToSvg(d: Drawing, o: SvgOptions = { mode: 'paper' }): string {
   const b = bounds(d);
-  const m = o.margin ?? 1;
-  const vb = boxValid(b) ? [b.minX - m, -b.maxY - m, b.maxX - b.minX + 2 * m, b.maxY - b.minY + 2 * m] : [0, 0, 10, 10];
   const scale = o.scale ?? d.scale;
+  const m = o.margin ?? scale / 100; // 10 mm on paper
+  const vb = boxValid(b) ? [b.minX - m, -b.maxY - m, b.maxX - b.minX + 2 * m, b.maxY - b.minY + 2 * m] : [0, 0, 10, 10];
   const size = o.mode === 'paper' ? ` width="${n((vb[2] * 1000) / scale)}mm" height="${n((vb[3] * 1000) / scale)}mm"` : '';
   const body = d.prims.map((p) => primToSvg(p, { ...o, scale })).join('\n');
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb.map(n).join(' ')}"${size} font-family="Inter, 'Helvetica Neue', Arial, sans-serif" fill="#141414">

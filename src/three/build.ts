@@ -62,7 +62,8 @@ export function buildModel(project: Project, opts: BuildOptions = {}): THREE.Gro
       const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
       const ea = endConnected(w, w.a, walls) ? w.thickness / 2 : 0;
       const eb = endConnected(w, w.b, walls) ? w.thickness / 2 : 0;
-      const H = (w.height ?? level.height) - (li === cutIdx && li < levels.length - 1 ? level.slab : 0);
+      // Walls stop under the slab above. Running them through it puts two faces in the same plane, which flickers.
+      const H = w.height ?? level.height - (levels[li + 1] ?? level).slab;
       const angle = Math.atan2(d[1], d[0]);
       const mat = topo.exterior.has(w.id) ? MATERIALS.wallExt : MATERIALS.wall;
       const at = (s: number): Vec2 => add(w.a, mul(d, s));
@@ -80,7 +81,7 @@ export function buildModel(project: Project, opts: BuildOptions = {}): THREE.Gro
         const c = at(o.offset);
         if (o.kind === 'window') {
           g.add(box(o.width, o.height, 0.03, MATERIALS.glass, c, level.elevation + o.sill, angle, false));
-          g.add(box(o.width, 0.05, w.thickness + 0.04, MATERIALS.frame, c, level.elevation + o.sill - 0.05, angle, false));
+          g.add(box(o.width, 0.05, w.thickness + 0.04, MATERIALS.frame, c, level.elevation + o.sill - 0.045, angle, false));
           for (let i = 1; i < (o.panels ?? 1); i++) {
             g.add(box(0.05, o.height, 0.06, MATERIALS.frame, at(o0 + (o.width * i) / (o.panels ?? 1)), level.elevation + o.sill, angle, false));
           }

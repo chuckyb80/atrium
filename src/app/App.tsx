@@ -16,7 +16,9 @@ import { allDrawings, drawingSheets } from './drawings';
 import { download, pickFile, safeName } from './download';
 import { Inspector } from './Inspector';
 import { currentModelGroup, Model3D } from './Model3D';
+import { LotDialog } from './LotDialog';
 import { PlanEditor } from './PlanEditor';
+import { SiteView } from './SiteView';
 import { store, useStore, type Tool } from './store';
 
 const TOOLS: { id: Tool; label: string; key: string; icon: string }[] = [
@@ -107,6 +109,7 @@ export function App() {
   const thickness = useStore((s) => s.wallThickness);
   const [gen, setGen] = useState(!project.walls.length);
   const [server, setServer] = useState(false);
+  const [lot, setLot] = useState(false);
   const levels = useMemo(() => [...project.levels].sort((a, b) => a.elevation - b.elevation), [project.levels]);
   const nia = useMemo(() => project.levels.reduce((s, l) => s + levelTopology(project, l.id).rooms.reduce((a, r) => a + r.netArea, 0), 0), [project]);
 
@@ -128,13 +131,14 @@ export function App() {
         store.set({ selection: null });
         return;
       }
-      if (e.key === 'Escape') { store.set({ selection: null, tool: 'select' }); return; }
+      if (e.key === 'Escape') { setLot(false); store.set({ selection: null, tool: 'select' }); return; }
       if (e.key === 'f' || e.key === 'F') { window.dispatchEvent(new Event('atrium:fit')); return; }
       const tl = TOOLS.find((x) => x.key.toLowerCase() === e.key.toLowerCase());
       if (tl && !mod) store.set({ tool: tl.id, view: 'plan' });
       if (e.key === '1') store.set({ view: 'plan' });
       if (e.key === '2') store.set({ view: 'board' });
       if (e.key === '3') store.set({ view: '3d' });
+      if (e.key === '4') store.set({ view: 'site' });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -219,6 +223,7 @@ export function App() {
           {server && <button onClick={async () => store.set({ status: (await saveProject(project)) ? 'Saved to server' : 'Server save failed' })}>Save to server</button>}
           <hr />
           <button onClick={importUnderlay}>Trace over an image…</button>
+          <button onClick={() => setLot(true)}>Your lot (deed, KML, GPX)…</button>
           <button onClick={aiTrace} disabled={!ai.available} title={ai.available ? '' : 'Needs ANTHROPIC_API_KEY on the server'}>AI: trace a floor plan image…</button>
         </Menu>
         <Menu label="Export">
@@ -231,8 +236,8 @@ export function App() {
         </Menu>
         <span className="spacer" />
         <div className="views">
-          {(['plan', 'board', '3d'] as const).map((v, i) => (
-            <button key={v} className={view === v ? 'on' : ''} onClick={() => store.set({ view: v })} title={`${i + 1}`}>{v === 'plan' ? 'Plan' : v === 'board' ? 'Drawings' : '3D'}</button>
+          {(['plan', 'board', '3d', 'site'] as const).map((v, i) => (
+            <button key={v} className={view === v ? 'on' : ''} onClick={() => store.set({ view: v })} title={`${i + 1}`}>{v === 'plan' ? 'Plan' : v === 'board' ? 'Drawings' : v === '3d' ? '3D' : 'Site'}</button>
           ))}
         </div>
         <button onClick={() => store.undo()} title="Undo (Ctrl+Z)">↶</button>
@@ -271,8 +276,9 @@ export function App() {
           )}
           {view === 'board' && <Board />}
           {view === '3d' && <Model3D />}
+          {view === 'site' && <SiteView onEdit={() => setLot(true)} />}
         </section>
-        <Inspector />
+        <Inspector onLot={() => setLot(true)} />
       </div>
       <footer className="statusbar">
         <span>{status || 'Ready'}</span>
@@ -280,6 +286,7 @@ export function App() {
         <span className="mono">{project.levels.length} level{project.levels.length === 1 ? '' : 's'} · {project.walls.length} walls · {project.openings.length} openings · NIA {nia.toFixed(1)} m²</span>
         <span className="muted">{ai.available ? `AI: ${ai.model}` : 'AI off (offline planner)'}</span>
       </footer>
+      {lot && <LotDialog onClose={() => setLot(false)} />}
       {gen && <Generate onClose={() => setGen(false)} />}
     </div>
   );

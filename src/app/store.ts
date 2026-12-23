@@ -4,7 +4,7 @@ import type { Project } from '../model/types';
 import type { SectionCut } from '../drawing/projection';
 
 export type Tool = 'select' | 'wall' | 'door' | 'window' | 'room' | 'measure' | 'pan';
-export type View = 'plan' | 'board' | '3d';
+export type View = 'plan' | 'board' | '3d' | 'site';
 export type Selection =
   | { kind: 'wall'; id: string }
   | { kind: 'opening'; id: string }
@@ -23,10 +23,18 @@ export interface State {
   sectionCuts: SectionCut[] | null;
   status: string;
   ai: { available: boolean; model?: string };
+  /** Sun study: clock date and minutes at the site. */
+  sun: { on: boolean; day: string; minutes: number };
 }
 
 const STORAGE_KEY = 'atrium:project';
 const MAX_HISTORY = 200;
+
+/** Today on this computer's clock, as YYYY-MM-DD. */
+export function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 function load(): Project {
   try {
@@ -51,6 +59,7 @@ class Store {
     this.state = {
       project, levelId: project.levels[0].id, tool: 'select', view: 'plan', selection: null,
       wallThickness: 0.12, snap: 0.05, showFinishes: true, sectionCuts: null, status: '', ai: { available: false },
+      sun: { on: false, day: today(), minutes: 12 * 60 },
     };
   }
 

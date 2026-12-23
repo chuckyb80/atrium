@@ -70,7 +70,10 @@ export function toIfc(project: Project, opts: { author?: string; timestamp?: str
   const origin = pt3(0, 0, 0);
   const zUp = dir3(0, 0, 1), xAxis = dir3(1, 0, 0);
   const worldAxes = s.add(`IFCAXIS2PLACEMENT3D(${origin},${zUp},${xAxis})`);
-  const ctx = s.add(`IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,${worldAxes},$)`);
+  // True north as a direction in plan coordinates, so BIM tools get the sun right.
+  const n = (project.site.north * Math.PI) / 180;
+  const trueNorth = s.add(`IFCDIRECTION((${num(Math.sin(n))},${num(Math.cos(n))}))`);
+  const ctx = s.add(`IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,${worldAxes},${trueNorth})`);
   const body = s.add(`IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,${ctx},$,.MODEL_VIEW.,$)`);
   const units = [
     s.add(`IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)`),
@@ -101,9 +104,10 @@ export function toIfc(project: Project, opts: { author?: string; timestamp?: str
     return s.add(`IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,$,${ring(pts)},(${holes.map(ring).join(',')}))`);
   };
   const dms = (deg: number) => {
-    const sign = deg < 0 ? -1 : 1, a = Math.abs(deg);
-    const d = Math.floor(a), m = Math.floor((a - d) * 60), sec = Math.floor(((a - d) * 60 - m) * 60);
-    return `(${sign * d},${sign * m},${sign * sec})`;
+    // Degrees, minutes, seconds, millionths of a second: whole seconds alone would be up to 30 m off.
+    const micro = Math.round(Math.abs(deg) * 3600e6), sign = deg < 0 ? -1 : 1;
+    const parts = [Math.floor(micro / 3600e6), Math.floor(micro / 60e6) % 60, Math.floor(micro / 1e6) % 60, micro % 1e6];
+    return `(${parts.map((v) => (v ? sign * v : 0)).join(',')})`;
   };
 
   const sitePl = placement(null, [0, 0, 0]);
