@@ -18,7 +18,7 @@ export function Board() {
 
   const card = (d: Drawing, onOpen?: () => void) => (
     <figure key={d.id} className="sheet-card">
-      <div className="sheet-svg" onDoubleClick={onOpen} dangerouslySetInnerHTML={{ __html: drawingToSvg(d, { mode: 'screen', margin: 1.5, idPrefix: `${d.id}-` }).replace('<svg ', '<svg preserveAspectRatio="xMidYMid meet" ') }} />
+      <div className="sheet-svg" onDoubleClick={onOpen} dangerouslySetInnerHTML={{ __html: drawingToSvg(d, { mode: 'screen', margin: (1.5 * d.scale) / 100, idPrefix: `${d.id}-` }).replace('<svg ', '<svg preserveAspectRatio="xMidYMid meet" ') }} />
       <figcaption>
         <strong>{d.title}</strong>
         <span className="muted">1:{d.scale}</span>

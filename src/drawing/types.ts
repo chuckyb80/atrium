@@ -58,6 +58,7 @@ export const LAYERS: Record<string, { color: number; label: string }> = {
   'A-LEVEL': { color: 5, label: 'Level markers' },
   'C-PROP': { color: 1, label: 'Site boundary' },
   'C-TOPO': { color: 8, label: 'Ground' },
+  'C-SITE': { color: 4, label: 'Brooks, buffers and other site features' },
 };
 
 export function bounds(d: Drawing): Box {
@@ -65,7 +66,8 @@ export function bounds(d: Drawing): Box {
   for (const p of d.prims) {
     if (p.kind === 'poly') for (const r of p.rings) for (const v of r) boxAdd(b, v);
     else {
-      const w = p.text.length * p.size * 0.6;
+      // Letters are drawn at 1.35 x cap height and average a little over half that wide.
+      const w = p.text.length * p.size * 0.74;
       const x0 = p.anchor === 'start' ? p.p[0] : p.anchor === 'end' ? p.p[0] - w : p.p[0] - w / 2;
       boxAdd(b, [x0, p.p[1] - p.size * 0.3]);
       boxAdd(b, [x0 + w, p.p[1] + p.size]);

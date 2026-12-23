@@ -57,15 +57,37 @@ export interface RoomTag {
 
 export type RoomUse = 'living' | 'sleeping' | 'wet' | 'service' | 'circulation' | 'work' | 'retail' | 'outdoor';
 
+/** Something on the ground other than the lot line: a brook, a buffer, a well, a spot height. */
+export interface SiteFeature {
+  id: string;
+  kind: 'line' | 'area' | 'point';
+  name: string;
+  points: Vec2[];
+  /** Ground height above sea level, metres (points). */
+  elevation?: number;
+}
+
 export interface Site {
   /** Plot boundary, counter-clockwise, metres in plan coordinates. */
   boundary: Vec2[];
   /** Degrees clockwise from plan +y to true north. */
   north: number;
-  /** Optional geo-reference for IFC and map views. */
+  /** Where plan [0, 0] is on the earth, for the sun, IFC and other tools. */
   latitude?: number;
   longitude?: number;
   address?: string;
+  /** The boundary is a real lot (deed or map file), so it stays put on the earth: turning
+   *  north or moving the house moves the lot round the plan instead. */
+  surveyed?: boolean;
+  /** One label per side as written in the deed: `at` is the side's first corner in `boundary`, `span` its edge count. */
+  sides?: { at: number; span: number; label: string }[];
+  /** The deed text the boundary was read from, kept so it can be corrected later. */
+  deed?: { text: string; unit: 'ft' | 'm'; turn: number };
+  features?: SiteFeature[];
+  /** Smallest distance allowed between the building and the lot line, metres. */
+  setback?: number;
+  /** IANA time zone for the sun study, e.g. America/Halifax. */
+  timeZone?: string;
 }
 
 export interface Underlay {

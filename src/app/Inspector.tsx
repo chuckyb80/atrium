@@ -1,22 +1,24 @@
 import { useMemo, useState } from 'react';
 import { addLevelAbove, deleteLevel, deleteWall, moveNode, restack } from '../model/edit';
-import { add, dist, mul, norm, sub } from '../model/geometry';
+import { add, dist, mul, norm, signedArea, sub } from '../model/geometry';
 import { clampOffset, guessUse, levelTopology } from '../model/topology';
 import { validate } from '../model/validate';
 import type { RoomUse } from '../model/types';
 import { defaultSections, type SectionCut } from '../drawing/projection';
+import { fmtArea } from '../site/bearings';
+import { setNorth } from '../site/place';
 import { store, useStore } from './store';
 
 const USES: RoomUse[] = ['living', 'sleeping', 'wet', 'service', 'circulation', 'work', 'retail', 'outdoor'];
 
-function Num({ label, value, onChange, step = 0.05, min, unit = 'm' }: { label: string; value: number; onChange: (v: number) => void; step?: number; min?: number; unit?: string }) {
+function Num({ label, value, onChange, step = 0.05, min, unit = 'm', dp = 3 }: { label: string; value: number; onChange: (v: number) => void; step?: number; min?: number; unit?: string; dp?: number }) {
   const [draft, setDraft] = useState<string | null>(null);
   return (
     <label className="field">
       <span>{label}</span>
       <input
         type="number" step={step} min={min}
-        value={draft ?? Number(value.toFixed(3))}
+        value={draft ?? Number(value.toFixed(dp))}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => { if (draft !== null && draft !== '' && Number.isFinite(Number(draft))) onChange(Number(draft)); setDraft(null); }}
         onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
@@ -159,13 +161,13 @@ function Checks() {
   return (
     <ul className="issues">
       {issues.map((i, k) => (
-        <li key={k} className={i.severity} onClick={() => i.level && store.set({ levelId: i.level, view: 'plan' })}>{i.message}</li>
+        <li key={k} className={i.severity} onClick={() => store.set(i.level ? { levelId: i.level, view: 'plan' } : { view: 'site' })}>{i.message}</li>
       ))}
     </ul>
   );
 }
 
-function SiteAndSections() {
+function SiteAndSections({ onLot }: { onLot: () => void }) {
   const project = useStore((s) => s.project);
   const cuts = useStore((s) => s.sectionCuts) ?? defaultSections(project);
   const b = project.site.boundary;
@@ -174,11 +176,17 @@ function SiteAndSections() {
   return (
     <div className="props">
       <h4>Site</h4>
-      <Num label="Plot width" value={Math.max(...xs) - Math.min(...xs)} onChange={(v) => store.edit((p) => { const x0 = Math.min(...xs); p.site.boundary = p.site.boundary.map(([x, y]) => [x > x0 + 1e-6 ? x0 + v : x, y]); })} />
-      <Num label="Plot depth" value={Math.max(...ys) - Math.min(...ys)} onChange={(v) => store.edit((p) => { const y0 = Math.min(...ys); p.site.boundary = p.site.boundary.map(([x, y]) => [x, y > y0 + 1e-6 ? y0 + v : y]); })} />
-      <Num label="North (clockwise)" value={project.site.north} step={1} unit="°" onChange={(v) => store.edit((p) => { p.site.north = v; })} />
-      <Num label="Latitude" value={project.site.latitude ?? 0} step={0.0001} unit="°" onChange={(v) => store.edit((p) => { p.site.latitude = v; })} />
-      <Num label="Longitude" value={project.site.longitude ?? 0} step={0.0001} unit="°" onChange={(v) => store.edit((p) => { p.site.longitude = v; })} />
+      <div className="btns" style={{ margin: '0 0 10px' }}>
+        <button onClick={onLot}>{project.site.surveyed ? 'Change the lot…' : 'Use your real lot…'}</button>
+        <button onClick={() => store.set({ view: 'site' })}>Site view</button>
+      </div>
+      {project.site.surveyed && <p className="muted">{fmtArea(Math.abs(signedArea(b)))}</p>}
+      {!project.site.surveyed && <Num label="Plot width" value={Math.max(...xs) - Math.min(...xs)} onChange={(v) => store.edit((p) => { const x0 = Math.min(...xs); p.site.boundary = p.site.boundary.map(([x, y]) => [x > x0 + 1e-6 ? x0 + v : x, y]); })} />}
+      {!project.site.surveyed && <Num label="Plot depth" value={Math.max(...ys) - Math.min(...ys)} onChange={(v) => store.edit((p) => { const y0 = Math.min(...ys); p.site.boundary = p.site.boundary.map(([x, y]) => [x, y > y0 + 1e-6 ? y0 + v : y]); })} />}
+      <Num label="North (clockwise)" value={project.site.north} step={1} unit="°" onChange={(v) => store.edit((p) => setNorth(p, v))} />
+      <Num label="Setback" value={project.site.setback ?? 0} step={0.1} min={0} onChange={(v) => store.edit((p) => { p.site.setback = Math.max(0, v) || undefined; })} />
+      <Num label="Latitude" value={project.site.latitude ?? 0} step={0.0001} dp={6} unit="°" onChange={(v) => store.edit((p) => { p.site.latitude = v; })} />
+      <Num label="Longitude" value={project.site.longitude ?? 0} step={0.0001} dp={6} unit="°" onChange={(v) => store.edit((p) => { p.site.longitude = v; })} />
       <h4>Section cuts</h4>
       {cuts.map((c, i) => (
         <div key={c.id} className="cut">
@@ -194,11 +202,11 @@ function SiteAndSections() {
 
 const TABS = { Properties, Levels, Schedule, Checks, Site: SiteAndSections } as const;
 
-export function Inspector() {
+export function Inspector({ onLot }: { onLot: () => void }) {
   const [tab, setTab] = useState<keyof typeof TABS>('Properties');
   const project = useStore((s) => s.project);
   const count = useMemo(() => validate(project).length, [project]);
-  const Body = TABS[tab];
+  const Body: React.ComponentType<{ onLot: () => void }> = TABS[tab];
   return (
     <aside className="inspector">
       <nav>
@@ -208,7 +216,7 @@ export function Inspector() {
           </button>
         ))}
       </nav>
-      <div className="inspector-body"><Body /></div>
+      <div className="inspector-body"><Body onLot={onLot} /></div>
     </aside>
   );
 }

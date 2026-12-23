@@ -9,7 +9,7 @@ export interface Sheet { number: string; title: string; drawings: Drawing[] }
 const A3 = { w: 420, h: 297 };
 const MARGIN = 10;
 const TITLE_H = 28;
-const SCALES = [20, 50, 100, 200, 250, 500, 1000, 2000];
+const SCALES = [20, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000];
 const FILL_RGB: Record<Fill, [number, number, number]> = {
   poche: [35, 35, 35], slab: [35, 35, 35], glass: [207, 227, 238], ground: [214, 214, 208], tile: [246, 246, 243],
   wood: [250, 246, 238], white: [255, 255, 255], footprint: [154, 154, 150], site: [238, 243, 234],
@@ -26,9 +26,10 @@ export function sheetsPdf(projectName: string, sheets: Sheet[], opts: { author?:
   return doc;
 }
 
-function drawSheet(doc: jsPDF, projectName: string, sheet: Sheet, index: number, total: number, opts: { author?: string; date?: string }) {
+/** Grid and shared scale that best fit a sheet's drawings on A3. */
+export function sheetLayout(drawings: Drawing[]) {
   const areaW = A3.w - 2 * MARGIN, areaH = A3.h - 2 * MARGIN - TITLE_H;
-  const ds = sheet.drawings.filter((d) => boxValid(bounds(d)));
+  const ds = drawings.filter((d) => boxValid(bounds(d)));
   const n = Math.max(1, ds.length);
   // Grid that best fits the drawings' combined aspect ratio.
   let best = { cols: 1, rows: n, scale: SCALES.at(-1)! };
@@ -42,7 +43,11 @@ function drawSheet(doc: jsPDF, projectName: string, sheet: Sheet, index: number,
     const scale = SCALES.find((s) => s >= needed) ?? SCALES.at(-1)!;
     if (scale < best.scale || (scale === best.scale && cols * rows < best.cols * best.rows)) best = { cols, rows, scale };
   }
-  const { cols, rows, scale } = best;
+  return { ...best, ds, areaW, areaH };
+}
+
+function drawSheet(doc: jsPDF, projectName: string, sheet: Sheet, index: number, total: number, opts: { author?: string; date?: string }) {
+  const { cols, rows, scale, ds, areaW, areaH } = sheetLayout(sheet.drawings);
   const cw = areaW / cols, ch = areaH / rows;
 
   doc.setDrawColor(20, 20, 20);

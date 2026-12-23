@@ -2,6 +2,7 @@
 // every room reachable through doors, openings fit their walls, no tiny rooms.
 import { add, mul, norm, perp, pointInPolygon, sub } from './geometry';
 import { levelTopology, wallLength } from './topology';
+import { nearestLotLine } from '../site/place';
 import type { Project, Vec2 } from './types';
 
 export interface Issue { level?: string; severity: 'error' | 'warning'; message: string; at?: Vec2 }
@@ -16,6 +17,11 @@ export function validate(project: Project): Issue[] {
     if (o.offset - o.width / 2 < -1e-6 || o.offset + o.width / 2 > L + 1e-6) issues.push({ level: w.level, severity: 'error', message: `${o.kind} wider than its wall position allows`, at: w.a });
     const lvl = project.levels.find((l) => l.id === w.level);
     if (lvl && o.sill + o.height > (w.height ?? lvl.height) - lvl.slab + 1e-6) issues.push({ level: w.level, severity: 'warning', message: `${o.kind} head is above the ceiling` });
+  }
+  if (project.site.surveyed) {
+    const near = nearestLotLine(project), min = project.site.setback ?? 0;
+    if (near && near.distance < 0) issues.push({ severity: 'error', message: 'The building crosses the lot line' });
+    else if (near && near.distance < min - 1e-6) issues.push({ severity: 'warning', message: `The building is ${near.distance.toFixed(2)} m from the lot line; the setback is ${min.toFixed(2)} m` });
   }
   const levelsWithDoorToOutside = new Set<string>();
   project.levels.forEach((lvl, li) => {

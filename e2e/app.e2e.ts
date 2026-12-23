@@ -75,3 +75,82 @@ test('downloads every export', async ({ page }) => {
   const glb = await grab(/glTF 3D model/);
   expect(glb.data.subarray(0, 4).toString()).toBe('glTF');
 });
+
+// A made-up lot. Real deeds and map files do not belong in this public repository.
+const DEED = `N 90 E 20 m
+N 0 E 60 m
+N 90 E 100 m
+N 0 E 90 m
+S 90 W 120 m
+S 0 E 150 m`;
+const views = (page: Page) => page.locator('.views');
+
+test('reads a deed, puts the house on the lot, and moves and turns it', async ({ page }) => {
+  const problems = await house(page);
+  await views(page).getByRole('button', { name: 'Site' }).click();
+  await page.locator('.site-card').getByRole('button', { name: 'Use your real lot…' }).click();
+  await page.locator('#deed').fill(DEED.replace('S 90 W 120', 'S 90 W 102'));
+  await expect(page.locator('.lot-notes')).toContainText('Check for a mistyped or missing side');
+  await page.locator('#deed').fill(DEED);
+  await expect(page.locator('.lot-notes')).toContainText('Closes');
+  await page.getByRole('button', { name: 'Use this lot' }).click();
+  await expect(page.locator('.site-card')).toContainText('Closest to the lot line');
+  await page.waitForTimeout(600);
+  const before = (await project(page)).site;
+  expect(before.surveyed).toBe(true);
+
+  const centre = async (sel: string) => { const b = (await page.locator(sel).first().boundingBox())!; return [b.x + b.width / 2, b.y + b.height / 2]; };
+  const [hx, hy] = await centre('.siteview .house');
+  await page.mouse.move(hx, hy); await page.mouse.down(); await page.mouse.move(hx + 60, hy, { steps: 6 }); await page.mouse.up();
+  // The house went east, so the lot went west under it.
+  await expect.poll(async () => (await project(page)).site.boundary[0][0]).toBeLessThan(before.boundary[0][0] - 2);
+
+  const [kx, ky] = await centre('.siteview .knob'), [cx, cy] = await centre('.siteview .house');
+  await page.mouse.move(kx, ky); await page.mouse.down(); await page.mouse.move(cx + 80, cy, { steps: 8 }); await page.mouse.up();
+  // Its top now faces east, so north is a quarter turn anticlockwise of the plan.
+  await expect.poll(async () => (await project(page)).site.north).toBe(-90);
+  await expect(page.locator('.site-card')).toContainText('faces E (90.0°)');
+  await page.keyboard.press('Control+z');
+  await expect.poll(async () => (await project(page)).site.north).toBe(0);
+  expect(problems).toEqual([]);
+});
+
+test('opens a KML, offers the lot line first, and contacts no other server', async ({ page }) => {
+  const outside: string[] = [];
+  page.on('request', (r) => { if (!/^(data|blob):|^http:\/\/127\.0\.0\.1/.test(r.url())) outside.push(r.url()); });
+  await house(page);
+  await views(page).getByRole('button', { name: 'Site' }).click();
+  await page.locator('.site-card').getByRole('button', { name: 'Use your real lot…' }).click();
+  const line = (name: string, pts: number[][]) => `<Placemark><name>${name}</name><LineString><coordinates>${pts.map((p) => `${p[0]},${p[1]},0`).join(' ')}</coordinates></LineString></Placemark>`;
+  const box = (d: number) => [[-63.5 + d, 44.6 + d], [-63.4985 - d, 44.6 + d], [-63.4985 - d, 44.601 - d], [-63.5 + d, 44.601 - d], [-63.5 + d, 44.6 + d]];
+  const kml = `<kml><Document>${line('Walking loop', box(0.00004))}${line('Property line', box(0))}${line('Brook', [[-63.4995, 44.6], [-63.4994, 44.601]])}</Document></kml>`;
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Open a map file…' }).click()]);
+  await chooser.setFiles({ name: 'lot.kml', mimeType: 'application/xml', buffer: Buffer.from(kml) });
+  await expect(page.locator('.lot-options label').first()).toContainText('Property line');
+  await page.getByRole('button', { name: 'Use this lot' }).click();
+  await expect(page.locator('svg.siteview')).toContainText('Brook');
+
+  // The file gave the place, so the sun study works straight away.
+  await views(page).getByRole('button', { name: '3D' }).click();
+  await page.getByRole('button', { name: 'Sun study' }).click();
+  await page.getByRole('button', { name: 'Dec 21' }).click();
+  await page.getByLabel('Time zone').fill('America/Halifax');
+  await page.getByLabel('Time zone').blur();
+  await page.getByLabel('Time of day').fill('780');
+  await expect(page.locator('.sun-panel')).toContainText('Sun in the SSW, 21° above the horizon');
+  await expect(page.locator('.sun-panel')).toContainText('Sunrise 7:4');
+  expect(outside).toEqual([]);
+});
+
+test('asks for the place before a sun study when it is unknown', async ({ page }) => {
+  await house(page);
+  await views(page).getByRole('button', { name: '3D' }).click();
+  await page.getByRole('button', { name: 'Sun study' }).click();
+  await page.getByLabel('Latitude').last().fill('-33.87');
+  await page.getByLabel('Longitude').last().fill('151.21');
+  await page.getByRole('button', { name: 'Set', exact: true }).click();
+  // Sydney, whatever zone this computer is in: midday sun, and a morning sunrise.
+  await page.getByRole('button', { name: 'Jun 21' }).click();
+  await expect(page.locator('.sun-panel')).toContainText('° above the horizon');
+  await expect(page.locator('.sun-panel')).toContainText('Sunrise 7:00');
+});
