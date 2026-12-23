@@ -136,7 +136,10 @@ class Builder:
         r = lib.create_material_expression(m, unreal.MaterialExpressionConstant, -350, 200)
         r.set_editor_property("r", roughness)
         lib.connect_material_property(r, "", unreal.MaterialProperty.MP_ROUGHNESS)
-        lib.recompile_material(m)
+        try:
+            lib.recompile_material(m)
+        except RuntimeError:
+            pass  # no graphics card in this session; Unreal compiles it when the project opens
         return m
 
     def shape(self, mesh, at, rot, scale, material, label, folder, solid=True):
