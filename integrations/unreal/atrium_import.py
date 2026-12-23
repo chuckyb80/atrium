@@ -8,6 +8,8 @@ made before; anything you added to the level yourself is left alone.
 import hashlib
 import json
 import os
+import struct
+import time
 
 import unreal
 
@@ -15,6 +17,7 @@ ROOT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 DATA = os.path.join(ROOT, "Atrium")
 PACKAGE = "/Game/Atrium"
 LEVEL = PACKAGE + "/House"
+MODELS = PACKAGE + "/Model"
 TAG = "Atrium"
 
 
@@ -40,6 +43,18 @@ def is_current():
         return False
 
 
+def pieces():
+    """How many separate pieces the model file holds."""
+    glb = _read("building.glb")
+    size = struct.unpack("<I", glb[12:16])[0]
+    return sum("mesh" in n for n in json.loads(glb[20:20 + size].decode("utf-8"))["nodes"])
+
+
+def _on_disk(asset):
+    package = asset.get_outermost().get_name()
+    return os.path.exists(os.path.join(ROOT, "Content", package[len("/Game/"):] + ".uasset"))
+
+
 def _vec(p):
     return unreal.Vector(p[0], p[1], p[2])
 
@@ -56,6 +71,9 @@ class Builder:
         self.actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
         self.levels = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
         self.report = {"warnings": []}
+        # A new folder each time. Importing over a model that the editor still holds in memory
+        # leaves pieces that it then refuses to save, and the house has holes the next time it opens.
+        self.models = MODELS + "/" + time.strftime("Build_%Y%m%d_%H%M%S")
 
     # Level ---------------------------------------------------------------
     def open_level(self):
@@ -67,8 +85,6 @@ class Builder:
             self.report["replaced"] = len(old)
         else:
             self.levels.new_level(LEVEL)
-        if unreal.EditorAssetLibrary.does_directory_exist(PACKAGE + "/Model"):
-            unreal.EditorAssetLibrary.delete_directory(PACKAGE + "/Model")
 
     def own(self, actor, label, folder):
         actor.set_actor_label(label)
@@ -87,7 +103,7 @@ class Builder:
         params = unreal.ImportAssetParameters()
         params.is_automated = True
         params.replace_existing = True
-        ok = unreal.InterchangeManager.get_interchange_manager_scripted().import_scene(PACKAGE + "/Model", source, params)
+        ok = unreal.InterchangeManager.get_interchange_manager_scripted().import_scene(self.models, source, params)
         new = [a for a in self.actors.get_all_level_actors() if a.get_path_name() not in before]
         if not ok or not new:
             raise RuntimeError("Unreal could not import Atrium/building.glb. See the Output Log.")
@@ -95,13 +111,27 @@ class Builder:
             a.set_folder_path("Atrium/House")
             a.tags = list(a.tags) + [TAG]
         # Walk on the real floors and through the real doorways, not rough boxes round them.
-        for path in unreal.EditorAssetLibrary.list_assets(PACKAGE + "/Model"):
+        for path in unreal.EditorAssetLibrary.list_assets(self.models):
             mesh = unreal.load_asset(path)
             if isinstance(mesh, unreal.StaticMesh):
                 body = mesh.get_editor_property("body_setup")
                 if body:
                     body.set_editor_property("collision_trace_flag", unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
         self.check_size(new)
+        self.house = new
+
+    def save(self):
+        unreal.EditorAssetLibrary.save_directory(PACKAGE)
+        self.levels.save_current_level()
+        meshes = [c.static_mesh for a in self.house for c in a.get_components_by_class(unreal.StaticMeshComponent)]
+        saved, want = sum(bool(m) and _on_disk(m) for m in meshes), pieces()
+        self.report.update(pieces=want, saved=saved)
+        if saved != want:
+            raise RuntimeError("Unreal saved %d of the %d pieces of the house. Close the project and open it again to rebuild." % (saved, want))
+        # Only now is the previous model safe to remove.
+        for old in unreal.EditorAssetLibrary.list_assets(MODELS, recursive=False, include_folder=True):
+            if old.rstrip("/") != self.models:
+                unreal.EditorAssetLibrary.delete_directory(old.rstrip("/"))
 
     def check_size(self, actors):
         lo, hi = [1e12] * 3, [-1e12] * 3
@@ -207,13 +237,11 @@ class Builder:
         self.report["warnings"].append(text)
 
     def build(self):
-        with unreal.ScopedSlowTask(5, "Building your house from Atrium") as task:
+        with unreal.ScopedSlowTask(6, "Building your house from Atrium") as task:
             task.make_dialog(False)
-            for step in (self.open_level, self.import_house, self.ground, self.light, self.cameras):
+            for step in (self.open_level, self.import_house, self.ground, self.light, self.cameras, self.save):
                 task.enter_progress_frame(1)
                 step()
-        self.levels.save_current_level()
-        unreal.EditorAssetLibrary.save_directory(PACKAGE)
         self.report["total_actors"] = len([a for a in self.actors.get_all_level_actors() if TAG in [str(t) for t in a.tags]])
         with open(os.path.join(DATA, "import-report.json"), "w", encoding="utf-8") as f:
             json.dump(self.report, f, indent=1)
