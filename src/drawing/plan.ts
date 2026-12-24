@@ -1,4 +1,5 @@
-import { add, dist, mul, norm, perp, sub, boxAdd, emptyBox, projectToSegment } from '../model/geometry';
+import { add, dist, mul, norm, perp, sub, boxAdd, emptyBox, pointInPolygon, projectToSegment, signedArea } from '../model/geometry';
+import { flatParts, roofEdge, roofPieces } from '../model/roof';
 import { footprint, levelTopology, wallSolids } from '../model/topology';
 import type { Opening, Project, Vec2, Wall } from '../model/types';
 import { arcPts, fmt, line, poly, text, type Drawing, type Fill, type Prim } from './types';
@@ -9,6 +10,17 @@ export function doorPrims(o: Opening, w: Wall): Prim[] {
   const d = norm(sub(w.b, w.a)), n = perp(d);
   const c = add(w.a, mul(d, o.offset));
   const hw = o.width / 2, ht = w.thickness / 2;
+  if (o.style === 'slide') {
+    // Two panes that pass each other.
+    const pane = (a: number, b: number, off: number) => poly([[a, off - 0.02], [b, off - 0.02], [b, off + 0.02], [a, off + 0.02]].map(([u, v]) => add(add(c, mul(d, u)), mul(n, v))), 'A-GLAZ', { stroke: 'thin', fill: 'white' });
+    return [poly([[-hw, -ht], [hw, -ht], [hw, ht], [-hw, ht]].map(([u, v]) => add(add(c, mul(d, u)), mul(n, v))), 'A-DOOR', { stroke: 'hair', fill: 'white' }), pane(-hw, 0.05, 0.025), pane(-0.05, hw, -0.025)];
+  }
+  if (o.style === 'overhead') {
+    // Closed panel, with its open position overhead shown dashed on the side it goes to.
+    const side = (o.swingSide === 'right' ? -1 : 1) * ht, at = (u: number, v: number) => add(add(c, mul(d, u)), mul(n, v));
+    return [poly([at(-hw, side - Math.sign(side) * 0.05), at(hw, side - Math.sign(side) * 0.05), at(hw, side), at(-hw, side)], 'A-DOOR', { stroke: 'medium', fill: 'white' }),
+      { kind: 'poly', rings: [[at(-hw, side), at(-hw, side + Math.sign(side) * o.height), at(hw, side + Math.sign(side) * o.height), at(hw, side)]], closed: false, stroke: 'hair', dash: 'dash', layer: 'A-DOOR' }];
+  }
   const sgn = o.swingSide === 'right' ? -1 : 1;
   const hingeAtStart = (o.hinge ?? 'start') === 'start';
   const s = add(c, mul(d, hingeAtStart ? -hw : hw));
@@ -133,6 +145,8 @@ export function planDrawing(project: Project, levelId: string): Drawing {
     if (!w) continue;
     prims.push(...(o.kind === 'door' ? doorPrims(o, w) : windowPrims(o, w)));
   }
+  // The edge of the roof overhead, as on any plan cut below it.
+  if (topOfBuilding(project) === levelId) for (const ring of roofEdge(project)) prims.push(poly(ring, 'A-ROOF', { stroke: 'thin', dash: 'dash' }));
   for (const r of topo.rooms) {
     prims.push(text([r.label[0], r.label[1] + 0.08], r.name, 'A-ANNO', 0.22, 'middle', { weight: 'bold' }));
     prims.push(text([r.label[0], r.label[1] - 0.26], `${r.netArea.toFixed(1)} m²`, 'A-ANNO', 0.17, 'middle'));
@@ -156,6 +170,47 @@ export function planDrawing(project: Project, levelId: string): Drawing {
   }
 
   return { id: `plan-${levelId}`, title: `${lvl.name} plan`, scale: 100, prims };
+}
+
+const topOfBuilding = (p: Project) => [...p.levels].sort((a, b) => b.elevation - a.elevation)[0]?.id;
+
+/** 0.5 is written 6:12, the way roofers and truss makers do. */
+export const pitchLabel = (k: number) => `${Number((k * 12).toFixed(1))}:12`;
+
+/** The roof seen from above: every slope with its pitch and way down, over the dashed walls. */
+export function roofPlanDrawing(project: Project): Drawing | null {
+  const pieces = roofPieces(project), top = topOfBuilding(project);
+  if (!pieces.length || !top) return null;
+  const prims: Prim[] = [];
+  for (const { region } of pieces) prims.push({ kind: 'poly', rings: region, closed: true, fill: 'white', stroke: 'medium', layer: 'A-ROOF' });
+  for (const { region } of flatParts(project).flat.map((region) => ({ region }))) prims.push({ kind: 'poly', rings: region, closed: true, fill: 'white', stroke: 'medium', layer: 'A-ROOF' });
+  // Posts are too small to show under a roof.
+  for (const ring of footprint(project, top)) if (Math.abs(signedArea(ring)) > 0.5) prims.push(poly(ring, 'A-WALL', { stroke: 'thin', dash: 'dash' }));
+  for (const ring of roofEdge(project)) prims.push(poly(ring, 'A-ROOF', { stroke: 'heavy' }));
+  for (const { roof, plane, region } of pieces) {
+    const [a, b] = plane, k = Math.hypot(a, b), size = Math.abs(signedArea(region[0]));
+    if (k < 1e-6 || size < 4) continue;
+    const down: Vec2 = [-a / k, -b / k], c = inside(region), tip = add(c, mul(down, 0.55)), tail = add(c, mul(down, -0.55)), side = perp(down);
+    prims.push(line(tail, tip, 'A-ANNO', 'thin'), { kind: 'poly', rings: [[add(add(tip, mul(down, -0.18)), mul(side, 0.09)), tip, add(add(tip, mul(down, -0.18)), mul(side, -0.09))]], closed: false, stroke: 'thin', layer: 'A-ANNO' });
+    prims.push(text(add(tail, [0.12, Math.abs(down[0]) > 0.5 ? 0.12 : 0]), pitchLabel(roof.pitch), 'A-ANNO', 0.18, 'start'));
+  }
+  const b = roofEdge(project).flat().reduce((acc, p) => boxAdd(acc, p), emptyBox()), w = footprint(project, top).flat().reduce((acc, p) => boxAdd(acc, p), emptyBox());
+  prims.push(...dimChain([b.minX, w.minX, w.maxX, b.maxX], b.minY, true, -1.0), ...dimChain([b.minX, b.maxX], b.minY, true, -1.6));
+  prims.push(...dimChain([b.minY, w.minY, w.maxY, b.maxY], b.minX, false, -1.0), ...dimChain([b.minY, b.maxY], b.minX, false, -1.6));
+  return { id: 'roof-plan', title: 'Roof plan', scale: 100, prims };
+}
+
+/** The roomiest spot in a region, to write in. */
+function inside(region: Vec2[][]): Vec2 {
+  const b = region[0].reduce((acc, p) => boxAdd(acc, p), emptyBox());
+  let best: Vec2 = region[0][0], far = -1;
+  for (let i = 1; i < 24; i++) for (let j = 1; j < 24; j++) {
+    const p: Vec2 = [b.minX + ((b.maxX - b.minX) * i) / 24, b.minY + ((b.maxY - b.minY) * j) / 24];
+    if (!pointInPolygon(p, region[0]) || region.slice(1).some((h) => pointInPolygon(p, h))) continue;
+    const near = Math.min(...region.flatMap((r) => r.map((q, m) => projectToSegment(p, q, r[(m + 1) % r.length]).d)));
+    if (near > far + 1e-9) { far = near; best = p; }
+  }
+  return best;
 }
 
 /** Total area of a level's rooms (net) for schedules. */

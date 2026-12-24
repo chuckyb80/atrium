@@ -14,7 +14,7 @@ import { studySun } from './SunPanel';
 
 /** The Unreal project for this house as a zip, with the sun as set in the sun study. */
 export async function unrealZip(project: Project, sun: State['sun']): Promise<Uint8Array> {
-  const model = buildModel(project, { openDoors: true });
+  const model = buildModel(project, { openDoors: true, woods: true });
   // Outline strokes are for Atrium's own view; Unreal has no use for them.
   const lines: THREE.Object3D[] = [];
   model.traverse((o) => { if ((o as THREE.LineSegments).isLineSegments) lines.push(o); });

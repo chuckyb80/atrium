@@ -2,6 +2,7 @@
 // by wall centre lines, so editing a wall re-derives every room, area and
 // exterior face without any manual bookkeeping.
 import polygonClipping, { type MultiPolygon, type Polygon } from 'polygon-clipping';
+import { difference, union } from './clip';
 import { add, dist, dot, insetPolygon, mul, norm, perp, segmentIntersection, signedArea, simplifyRing, sub, centroid, pointInPolygon, projectToSegment } from './geometry';
 import type { Opening, Project, RoomTag, RoomUse, Vec2, Wall } from './types';
 
@@ -230,18 +231,21 @@ const ring = (pts: Vec2[]): [number, number][] => {
 };
 const unring = (r: [number, number][]): Vec2[] => r.slice(0, -1).map((p) => [p[0], p[1]] as Vec2);
 
+/** The exact answer, or the slightly rounded one where the library gives up. */
+const exactly = (exact: () => MultiPolygon, rounded: () => MultiPolygon) => { try { return exact(); } catch { return rounded(); } };
+
 /** Merged wall solids for a level with door/window voids removed: the plan "poche". */
 export function wallSolids(project: Project, levelId: string, cutOpenings = true): Vec2[][][] {
   const walls = project.walls.filter((w) => w.level === levelId && w.thickness > 0);
   if (!walls.length) return [];
   const polys: Polygon[] = walls.map((w) => [ring(wallRect(w, walls))]);
-  let merged: MultiPolygon = polygonClipping.union(polys[0], ...polys.slice(1));
+  let merged: MultiPolygon = exactly(() => polygonClipping.union(polys[0], ...polys.slice(1)), () => union(polys));
   if (cutOpenings) {
     const byId = new Map(walls.map((w) => [w.id, w]));
     const cuts: Polygon[] = project.openings
       .filter((o) => byId.has(o.wall))
       .map((o) => [ring(openingRect(o, byId.get(o.wall)!))]);
-    if (cuts.length) merged = polygonClipping.difference(merged, ...cuts);
+    if (cuts.length) { const whole = merged; merged = exactly(() => polygonClipping.difference(whole, ...cuts), () => difference(whole, cuts)); }
   }
   return merged.map((poly) => poly.map(unring));
 }

@@ -1,7 +1,8 @@
 // Model checks an architect would run before issuing drawings:
 // every room reachable through doors, openings fit their walls, no tiny rooms.
-import { add, mul, norm, perp, pointInPolygon, sub } from './geometry';
+import { add, mul, norm, perp, pointInPolygon, signedArea, sub } from './geometry';
 import { levelTopology, wallLength } from './topology';
+import { flatParts, roofPieces, wallHeight } from './roof';
 import { nearestLotLine } from '../site/place';
 import type { Project, Vec2 } from './types';
 
@@ -16,7 +17,13 @@ export function validate(project: Project): Issue[] {
     const L = wallLength(w);
     if (o.offset - o.width / 2 < -1e-6 || o.offset + o.width / 2 > L + 1e-6) issues.push({ level: w.level, severity: 'error', message: `${o.kind} wider than its wall position allows`, at: w.a });
     const lvl = project.levels.find((l) => l.id === w.level);
-    if (lvl && o.sill + o.height > (w.height ?? lvl.height) - lvl.slab + 1e-6) issues.push({ level: w.level, severity: 'warning', message: `${o.kind} head is above the ceiling` });
+    if (lvl && o.sill + o.height > (project.roofs?.length ? wallHeight(project, w, lvl) : (w.height ?? lvl.height) - lvl.slab) + 1e-6) issues.push({ level: w.level, severity: 'warning', message: `${o.kind} head is above the ceiling` });
+  }
+  if (project.roofs?.length) {
+    try { roofPieces(project); } catch (e) { issues.push({ severity: 'error', message: (e as Error).message }); }
+    const bare = flatParts(project).flat.reduce((t, r) => t + r.reduce((s, ring, i) => s + (i ? -1 : 1) * Math.abs(signedArea(ring)), 0), 0);
+    if (bare > 0.5) issues.push({ severity: 'warning', message: `The sloped roof leaves ${bare.toFixed(1)} m² of the house under a flat one. Moved a wall? Fit the roof again in the Roof tab` });
+    for (const r of project.roofs) if (r.rect[2] - r.rect[0] < 0.5 || r.rect[3] - r.rect[1] < 0.5) issues.push({ severity: 'warning', message: `${r.name} covers almost nothing` });
   }
   if (project.site.surveyed) {
     const near = nearestLotLine(project), min = project.site.setback ?? 0;

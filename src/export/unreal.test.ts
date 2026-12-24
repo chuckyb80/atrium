@@ -58,17 +58,19 @@ describe('Unreal export', () => {
     for (const c of s.cameras.slice(0, 3)) expect(fp.some((f) => pointInPolygon(back(c.at), f)), c.name).toBe(false);
   });
 
-  it('opens doors clear of the doorway', () => {
-    const p = make('Single storey 2 bed cabin, 9 x 7 m');
-    const leaves = (open: boolean) => { const out: THREE.Box3[] = []; buildModel(p, { openDoors: open }).traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && (m.material as THREE.Material).name === 'Atrium_Door') out.push(new THREE.Box3().setFromObject(m)); }); return out; };
-    const doors = p.openings.filter((o) => o.kind === 'door');
-    expect(leaves(true)).toHaveLength(doors.length);
-    const open = leaves(true);
+  it('opens the inside doors clear of the doorway, and shuts the outside ones', () => {
+    const p = make('Single storey 2 bed cabin, 9 x 7 m'), ext = levelTopology(p, p.levels[0].id).exterior;
+    const leaves = (open: boolean, name: string) => { const out: THREE.Box3[] = []; buildModel(p, { openDoors: open }).traverse((o) => { if (o.name === name) out.push(new THREE.Box3().setFromObject(o)); }); return out; };
+    const doors = p.openings.filter((o) => o.kind === 'door'), outside = doors.filter((o) => ext.has(o.wall));
+    expect(outside.length).toBeGreaterThan(0);
+    expect(leaves(true, 'Front door')).toHaveLength(outside.length);
+    expect(leaves(true, 'Inside door')).toHaveLength(doors.length - outside.length);
     for (const o of doors) {
       const w = p.walls.find((x) => x.id === o.wall)!, L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
       const c = new THREE.Vector3(w.a[0] + ((w.b[0] - w.a[0]) * o.offset) / L, 1, -(w.a[1] + ((w.b[1] - w.a[1]) * o.offset) / L));
-      expect(leaves(false).some((b) => b.containsPoint(c))).toBe(true);
-      expect(open.some((b) => b.containsPoint(c))).toBe(false);
+      const name = ext.has(o.wall) ? 'Front door' : 'Inside door';
+      expect(leaves(false, name).some((b) => b.containsPoint(c))).toBe(true);
+      expect(leaves(true, name).some((b) => b.containsPoint(c))).toBe(name === 'Front door');
     }
   });
 

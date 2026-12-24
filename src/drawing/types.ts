@@ -47,6 +47,7 @@ export interface Drawing {
 export const LAYERS: Record<string, { color: number; label: string }> = {
   'A-WALL': { color: 7, label: 'Walls (cut)' },
   'A-SLAB': { color: 7, label: 'Slabs (cut)' },
+  'A-ROOF': { color: 6, label: 'Roof' },
   'A-DOOR': { color: 3, label: 'Doors' },
   'A-GLAZ': { color: 4, label: 'Windows / glazing' },
   'A-FLOR': { color: 8, label: 'Floor finishes' },

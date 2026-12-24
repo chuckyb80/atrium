@@ -164,7 +164,7 @@ export function App() {
   }
   function exportDxfAll() {
     const set = allDrawings(project, cuts);
-    const ds = [...set.plans, ...set.elevations, ...set.sections, set.site];
+    const ds = [...set.plans, ...(set.roof ? [set.roof] : []), ...set.elevations, ...set.sections, set.site];
     let x = 0;
     const items = ds.map((d) => {
       const xs = d.prims.flatMap((p) => (p.kind === 'poly' ? p.rings.flat().map((v) => v[0]) : [p.p[0]]));

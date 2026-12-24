@@ -25,7 +25,7 @@ const project: Project = file ? JSON.parse(readFileSync(file, 'utf8')) : generat
 const { latitude, longitude, timeZone } = project.site;
 const sun = latitude !== undefined && longitude !== undefined ? sunPosition(clockToDate(day, Number(minutes), zone ?? timeZone ?? 'UTC'), latitude, longitude) : null;
 
-const model = buildModel(project, { openDoors: true });
+const model = buildModel(project, { openDoors: true, woods: true });
 const lines: THREE.Object3D[] = [];
 model.traverse((o) => { if ((o as THREE.LineSegments).isLineSegments) lines.push(o); });
 lines.forEach((l) => l.removeFromParent());
