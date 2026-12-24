@@ -6,6 +6,7 @@ elevations, sections, a site plan, schedules and a 3D model are all derived from
 when you edit a wall, every drawing and export follows.
 
 Licensed under the **GNU AGPL-3.0-or-later** (see `LICENSE`).
+Bug reports and ideas are welcome. Outside code can't be accepted yet: see `CONTRIBUTING.md`.
 
 ## What it does
 
