@@ -1,7 +1,7 @@
 // Model checks an architect would run before issuing drawings:
 // every room reachable through doors, openings fit their walls, no tiny rooms.
-import { add, mul, norm, perp, pointInPolygon, signedArea, sub } from './geometry';
-import { levelTopology, wallLength } from './topology';
+import { add, mul, norm, perp, signedArea, sub } from './geometry';
+import { inRoom, levelTopology, wallLength } from './topology';
 import { flatParts, roofPieces, wallHeight } from './roof';
 import { nearestLotLine } from '../site/place';
 import type { Project, Vec2 } from './types';
@@ -50,7 +50,7 @@ export function validate(project: Project): Issue[] {
       const c = add(w.a, mul(d, o.offset));
       const side = (s: number) => {
         const p = add(c, mul(n, s * (w.thickness / 2 + 0.15)));
-        const i = rooms.findIndex((r) => pointInPolygon(p, r.outline));
+        const i = rooms.findIndex((r) => inRoom(r, p));
         return i;
       };
       const l = side(1), r = side(-1);

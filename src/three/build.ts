@@ -244,7 +244,7 @@ export function buildModel(project: Project, opts: BuildOptions = {}): THREE.Gro
     if (opts.floors !== false) {
       for (const ringPts of footprint(project, level.id)) g.add(slabMesh(ringPts, level.elevation - level.slab, level.slab, m.slab));
       for (const r of topo.rooms) {
-        const f = slabMesh(r.net, level.elevation, 0.012, r.use === 'wet' ? m.wet : /garage/i.test(r.name) ? m.slab : m.floor);
+        const f = slabMesh(r.net, level.elevation, 0.012, r.use === 'wet' ? m.wet : /garage/i.test(r.name) ? m.slab : m.floor, r.netHoles);
         f.children.length = 0;
         f.name = `Floor of ${r.name}`;
         g.add(f);
