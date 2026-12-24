@@ -4,7 +4,9 @@
 import polygonClipping, { type Polygon } from 'polygon-clipping';
 import { add, dot, mul, norm, perp, sub, lineIntersection } from '../model/geometry';
 import { endConnected, footprint, levelTopology, wallRect } from '../model/topology';
+import { flatParts, planeAt, riseAbove, roofPieces, ROOF_THICK, roofWalls, topOf, wallHeight, type RoofPiece, type RoofWall } from '../model/roof';
 import type { Level, Opening, Project, Vec2, Wall } from '../model/types';
+import { paintOrder, type Surface } from './hidden';
 import { fmtLevel, line, poly, text, type Drawing, type Prim } from './types';
 
 export type Facing = 'south' | 'north' | 'east' | 'west';
@@ -17,7 +19,70 @@ const U = (view: View, p: Vec2) => dot(sub(p, view.origin), view.u);
 const DEPTH = (view: View, p: Vec2) => dot(sub(p, view.origin), view.v);
 
 const sortedLevels = (p: Project) => [...p.levels].sort((a, b) => a.elevation - b.elevation);
-const wallTop = (w: Wall, l: Level) => l.elevation + (w.height ?? l.height);
+const wallTop = (p: Project, w: Wall, l: Level) => l.elevation + wallHeight(p, w, l);
+/** Walls under a sloped roof end at its eave; the others carry a parapet. */
+const parapet = (p: Project, w: Wall, l: Level, top?: Level) => (l === top && !underRoof(p, w) ? PARAPET : 0);
+const underRoof = (p: Project, w: Wall) => (p.roofs ?? []).some((r) => { const m = mul(add(w.a, w.b), 0.5); return m[0] > r.rect[0] - 0.02 && m[0] < r.rect[2] + 0.02 && m[1] > r.rect[1] - 0.02 && m[1] < r.rect[3] + 0.02; });
+
+/** A sloped or upright roof surface as seen from one side. Null when seen exactly edge-on. */
+function slope(view: View, { plane, region }: RoofPiece, drop: number, keepBeyond = false): Omit<Surface, 'prims'> | null {
+  const [a, b, c] = plane, z0 = c - drop + a * view.origin[0] + b * view.origin[1];
+  const along = a * view.u[0] + b * view.u[1], away = a * view.v[0] + b * view.v[1];
+  if (Math.abs(away) < 1e-6) return null;
+  let rings = region;
+  if (keepBeyond) {
+    // Only what lies past the cut.
+    const far = 1e4, o = view.origin, half: Vec2[] = [[-far, 0], [far, 0], [far, far], [-far, far]].map(([s, t]) => [o[0] + view.u[0] * s + view.v[0] * t, o[1] + view.u[1] * s + view.v[1] * t]);
+    const m = polygonClipping.intersection(region.map(shut) as Polygon, [shut(half)]);
+    if (!m.length) return null;
+    rings = m[0].map((r) => r.slice(0, -1) as Vec2[]);
+  }
+  return { rings: rings.map((r) => r.map((p) => [U(view, p), planeAt(plane, p) - drop] as Vec2)), depth: [-along / away, 1 / away, -z0 / away] };
+}
+const shut = (r: Vec2[]) => [...r, r[0]].map((p) => [p[0], p[1]] as [number, number]);
+
+function roofWallSurface(view: View, w: RoofWall, layer: string): Surface | null {
+  const d = norm(sub(w.b, w.a)), side = dot(d, view.u);
+  if (Math.abs(side) < 0.2) return null;
+  const ring = w.outline.map(([s, z]) => [U(view, add(w.a, mul(d, s))), z] as Vec2), prims: Prim[] = [poly(ring, layer, { fill: w.kind === 'glass' ? 'glass' : 'white', stroke: 'thin' })];
+  if (w.kind === 'glass') {
+    const s = w.outline.map((q) => q[0]), s0 = Math.min(...s), s1 = Math.max(...s), n = Math.max(2, Math.round((s1 - s0) / 1.6 / 2) * 2);
+    for (let i = 1; i < n; i++) {
+      const x = s0 + ((s1 - s0) * i) / n, z = Math.max(...crossings(w.outline, x));
+      if (z - w.roof.eave > 0.35) prims.push(line([U(view, add(w.a, mul(d, x))), w.roof.eave], [U(view, add(w.a, mul(d, x))), z], layer, 'thin'));
+    }
+  }
+  const da = DEPTH(view, w.a), slopeU = (DEPTH(view, w.b) - da) / (U(view, w.b) - U(view, w.a));
+  return { rings: [ring], depth: [slopeU, 0, da - slopeU * U(view, w.a)], prims };
+}
+/** Heights at which an upright line at s meets an outline. */
+function crossings(outline: Vec2[], s: number): number[] {
+  return outline.flatMap((p, i) => { const q = outline[(i + 1) % outline.length]; return (p[0] - s) * (q[0] - s) <= 0 && Math.abs(p[0] - q[0]) > 1e-9 ? [p[1] + ((q[1] - p[1]) * (s - p[0])) / (q[0] - p[0])] : []; });
+}
+
+/** Everything a sloped roof adds to a view: slopes, their front edges, and the walls below them. */
+function roofSurfaces(view: View, project: Project, layer: string, beyond = false): Surface[] {
+  const out: Surface[] = [];
+  for (const piece of roofPieces(project)) {
+    const s = slope(view, piece, 0, beyond);
+    if (s) out.push({ ...s, prims: [{ kind: 'poly', rings: s.rings, closed: true, fill: 'white', stroke: beyond ? 'thin' : 'medium', layer }] });
+    if (beyond) { const u = slope(view, piece, ROOF_THICK, true); if (u) out.push({ ...u, prims: [{ kind: 'poly', rings: u.rings, closed: true, fill: 'white', stroke: 'thin', layer }] }); }
+    for (const ring of piece.region) ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length], d = norm(sub(q, p)), n: Vec2 = [d[1], -d[0]];
+      if (dot(n, view.v) > -0.2 || (beyond && Math.min(DEPTH(view, p), DEPTH(view, q)) < 0)) return;
+      const up = U(view, p), uq = U(view, q), zp = planeAt(piece.plane, p), zq = planeAt(piece.plane, q), dp = DEPTH(view, p), k = (DEPTH(view, q) - dp) / (uq - up);
+      const edge: Vec2[] = [[up, zp - ROOF_THICK], [uq, zq - ROOF_THICK], [uq, zq], [up, zp]];
+      out.push({ rings: [edge], depth: [k, 0, dp - k * up], prims: [poly(edge, layer, { fill: 'white', stroke: 'thin' })] });
+    });
+  }
+  for (const w of roofWalls(project)) {
+    const facing = dot(perp(norm(sub(w.b, w.a))), view.v) > 0.2;
+    if (beyond ? Math.min(DEPTH(view, w.a), DEPTH(view, w.b)) < 0 : !facing) continue;
+    const s = roofWallSurface(view, w, layer);
+    if (s) out.push(s);
+  }
+  return out;
+}
 
 interface Face { u0: number; u1: number; depth: number; z0: number; z1: number; wall: Wall; level: Level; n: Vec2 }
 
@@ -57,11 +122,11 @@ function openingPrims(view: View, o: Opening, w: Wall, level: Level, layer: stri
   return out;
 }
 
-function groundAndLevels(prims: Prim[], levels: Level[], uMin: number, uMax: number, top: number) {
+function groundAndLevels(prims: Prim[], levels: Level[], uMin: number, uMax: number, top: number, walls: number[] = []) {
   prims.push(poly([[uMin - 2, -0.6], [uMax + 2, -0.6], [uMax + 2, 0], [uMin - 2, 0]], 'C-TOPO', { fill: 'ground', stroke: undefined }));
   prims.push(line([uMin - 2, 0], [uMax + 2, 0], 'C-TOPO', 'cut'));
   const x = uMax + 1.2;
-  const marks = [...levels.map((l) => ({ z: l.elevation, label: l.name })), { z: top, label: 'Roof' }];
+  const marks = [...levels.map((l) => ({ z: l.elevation, label: l.name })), ...walls.map((z) => ({ z, label: 'Wall top' })), { z: top, label: walls.length ? 'Ridge' : 'Roof' }];
   for (const m of marks) {
     prims.push(line([uMax + 0.3, m.z], [x + 2.2, m.z], 'A-LEVEL', 'hair', 'dash'));
     prims.push({ kind: 'poly', rings: [[[x, m.z], [x + 0.15, m.z + 0.15], [x - 0.15, m.z + 0.15]]], closed: true, stroke: 'thin', fill: 'white', layer: 'A-LEVEL' });
@@ -80,10 +145,15 @@ export function elevationDrawing(project: Project, facing: Facing): Drawing {
     for (const w of walls) {
       const n = topo.exterior.get(w.id);
       if (!n || dot(n, view.v) > -0.2) continue;
-      const z1 = wallTop(w, level) + (level === topLevel ? PARAPET : 0);
+      const z1 = wallTop(project, w, level) + parapet(project, w, level, topLevel);
       faces.push(faceOf(view, w, n, level, walls, z1));
     }
+    for (const w of walls) {
+      const r = topo.exterior.has(w.id) ? null : riseAbove(project, w, level);
+      if (r && dot(r.out, view.v) < -0.2) faces.push({ ...faceOf(view, w, r.out, level, walls, wallTop(project, w, level)), z0: level.elevation + r.from });
+    }
   }
+  if (project.roofs?.length && topLevel) return slopedElevation(project, facing, view, faces, levels);
   faces.sort((a, b) => b.depth - a.depth);
   const prims: Prim[] = [];
   let uMin = Infinity, uMax = -Infinity, top = 0;
@@ -104,15 +174,31 @@ export function elevationDrawing(project: Project, facing: Facing): Drawing {
   return { id: `elev-${facing}`, title: `${cap(facing)} elevation`, scale: 100, prims };
 }
 
+function slopedElevation(project: Project, facing: Facing, view: View, faces: Face[], levels: Level[]): Drawing {
+  const surfaces: Surface[] = faces.map((f) => ({
+    rings: [[[f.u0, f.z0], [f.u1, f.z0], [f.u1, f.z1], [f.u0, f.z1]]], depth: [0, 0, f.depth],
+    prims: [poly([[f.u0, f.z0], [f.u1, f.z0], [f.u1, f.z1], [f.u0, f.z1]], 'A-ELEV', { fill: 'white', stroke: 'thin' }), ...project.openings.filter((o) => o.wall === f.wall.id && f.z0 <= f.level.elevation).flatMap((o) => openingPrims(view, o, f.wall, f.level, 'A-ELEV', true))],
+  }));
+  surfaces.push(...roofSurfaces(view, project, 'A-ELEV'));
+  const prims = paintOrder(surfaces).flatMap((s) => s.prims);
+  const grid = (r: Vec2[]) => shut(r).map(([x, y]) => [Math.round(x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4] as [number, number]);
+  const all = surfaces.map((s) => s.rings.map(grid) as Polygon), us = surfaces.flatMap((s) => s.rings[0].map((p) => p[0]));
+  for (const p of polygonClipping.union(all[0], ...all.slice(1))) prims.push({ kind: 'poly', rings: [p[0].slice(0, -1) as Vec2[]], closed: true, stroke: 'heavy', layer: 'A-ELEV' });
+  groundAndLevels(prims, levels, Math.min(...us), Math.max(...us), topOf(project), eaves(project));
+  return { id: `elev-${facing}`, title: `${cap(facing)} elevation`, scale: 100, prims };
+}
+/** Different wall-top heights, lowest first. */
+const eaves = (p: Project) => [...new Set((p.roofs ?? []).map((r) => Math.round(r.eave * 1000) / 1000))].sort((a, b) => a - b);
+
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 export interface SectionCut { id: string; name: string; axis: 'x' | 'y'; at: number; look: 1 | -1 }
 
 /** Parameters along the cut line where it crosses a polygon's boundary, paired into inside intervals. */
-function lineIntervals(view: View, ringPts: Vec2[]): [number, number][] {
+function lineIntervals(view: View, ...rings: Vec2[][]): [number, number][] {
   const lp = view.origin, ld = view.u;
   const ts: number[] = [];
-  for (let i = 0; i < ringPts.length; i++) {
+  for (const ringPts of rings) for (let i = 0; i < ringPts.length; i++) {
     const a = ringPts[i], b = ringPts[(i + 1) % ringPts.length];
     const da = DEPTH(view, a), db = DEPTH(view, b);
     if ((da > 0) === (db > 0) || Math.abs(da - db) < 1e-12) continue;
@@ -141,7 +227,7 @@ export function sectionDrawing(project: Project, cut: SectionCut): Drawing {
     for (const w of walls) {
       const r = wallRect(w, walls);
       const iv = lineIntervals(view, r);
-      const zTop = wallTop(w, level) + (level === top ? PARAPET : 0);
+      const zTop = wallTop(project, w, level) + parapet(project, w, level, top);
       if (iv.length) {
         const [u0, u1] = iv[0];
         uMin = Math.min(uMin, u0); uMax = Math.max(uMax, u1);
@@ -169,12 +255,33 @@ export function sectionDrawing(project: Project, cut: SectionCut): Drawing {
     }
   }
   if (top) {
-    const roofZ = top.elevation + top.height;
-    for (const ringPts of footprint(project, top.id)) {
-      for (const [u0, u1] of lineIntervals(view, ringPts)) cutPolys.push(rect(u0, u1, roofZ - top.slab, roofZ));
+    const roofZ = top.elevation + top.height, { flat, ceilings } = flatParts(project);
+    for (const region of flat) for (const [u0, u1] of lineIntervals(view, ...region)) cutPolys.push(rect(u0, u1, roofZ - top.slab, roofZ));
+    for (const { z, region } of ceilings) for (const [u0, u1] of lineIntervals(view, ...region)) cutPolys.push(rect(u0, u1, z - 0.015, z + 0.015));
+    const at = (u: number): Vec2 => add(view.origin, mul(view.u, u));
+    for (const { plane, region } of roofPieces(project)) for (const [u0, u1] of lineIntervals(view, ...region)) {
+      if (u1 - u0 < 1e-3) continue;
+      const a = planeAt(plane, at(u0)), b = planeAt(plane, at(u1));
+      cutPolys.push([[[u0, a - ROOF_THICK], [u1, b - ROOF_THICK], [u1, b], [u0, a], [u0, a - ROOF_THICK]]]);
+    }
+    for (const w of roofWalls(project)) {
+      const d = norm(sub(w.b, w.a)), n = perp(d), body = [w.a, w.b, add(w.b, mul(n, 0.14)), add(w.a, mul(n, 0.14))];
+      if (Math.abs(dot(d, view.u)) > 0.2) continue;
+      for (const [u0, u1] of lineIntervals(view, body)) {
+        const zs = crossings(w.outline, dot(sub(at((u0 + u1) / 2), w.a), d));
+        if (zs.length > 1) cutPolys.push(rect(u0, u1, Math.min(...zs), Math.max(...zs)));
+      }
     }
   }
   const prims: Prim[] = [];
+  if (project.roofs?.length) {
+    const seen: Surface[] = beyond.map((f) => ({
+      rings: [[[f.u0, f.z0], [f.u1, f.z0], [f.u1, f.z1], [f.u0, f.z1]]], depth: [0, 0, f.depth],
+      prims: [poly([[f.u0, f.z0], [f.u1, f.z0], [f.u1, f.z1], [f.u0, f.z1]], 'A-BEYOND', { fill: 'white', stroke: 'thin' }), ...project.openings.filter((o) => o.wall === f.wall.id).flatMap((o) => openingPrims(view, o, f.wall, f.level, 'A-BEYOND', false))],
+    }));
+    prims.push(...paintOrder([...seen, ...roofSurfaces(view, project, 'A-BEYOND', true)]).flatMap((s) => s.prims));
+    beyond.length = 0;
+  }
   beyond.sort((a, b) => b.depth - a.depth);
   for (const f of beyond) {
     prims.push(poly([[f.u0, f.z0], [f.u1, f.z0], [f.u1, f.z1], [f.u0, f.z1]], 'A-BEYOND', { fill: 'white', stroke: 'thin' }));
@@ -186,7 +293,7 @@ export function sectionDrawing(project: Project, cut: SectionCut): Drawing {
       prims.push({ kind: 'poly', rings: p.map((r) => r.slice(0, -1) as Vec2[]), closed: true, fill: 'poche', stroke: 'cut', layer: 'A-WALL' });
     }
   }
-  if (Number.isFinite(uMin)) groundAndLevels(prims, levels, uMin, uMax, top ? top.elevation + top.height : 0);
+  if (Number.isFinite(uMin)) groundAndLevels(prims, levels, uMin, uMax, project.roofs?.length ? topOf(project) : top ? top.elevation + top.height : 0, eaves(project));
   return { id: `section-${cut.id}`, title: `Section ${cut.name}`, scale: 100, prims };
 }
 

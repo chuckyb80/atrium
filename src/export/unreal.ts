@@ -2,11 +2,14 @@
 // stand, already in Unreal's axes, so the import script only has to place things.
 // Atrium and Unreal stay separate programs that pass files (their licences do not mix).
 import { boxAdd, boxValid, emptyBox, norm, perp, pointInPolygon, sub } from '../model/geometry';
+import { ridgeHeight, roofEdge, topOf } from '../model/roof';
 import { levelTopology } from '../model/topology';
 import type { Project, Vec2 } from '../model/types';
 import { WATER } from '../drawing/site';
 import { buildingCentre, groundFootprint } from '../site/place';
 import { sunVector, type Sun } from '../site/sun';
+import { materialColours } from '../three/build';
+import { WOODS } from '../three/woods';
 
 type V3 = [number, number, number];
 const r = (v: number) => Math.round(v * 1000) / 1000 || 0;
@@ -25,6 +28,8 @@ export interface UnrealScene {
   lot: V3[];
   features: { name: string; closed: boolean; water: boolean; points: V3[] }[];
   sun: { towards: V3; azimuth: number; elevation: number; label: string };
+  /** Colours for the materials that Unreal keeps, linear 0-1, and how the siding is laid. */
+  finish: { pattern: 'lap' | 'board' | 'plain'; colours: Record<string, V3> };
   start: { at: V3; look: V3 };
   cameras: { name: string; at: V3; look: V3; lens: number }[];
 }
@@ -35,7 +40,8 @@ const EYE = 1.65;
 function frontDoor(project: Project): { at: Vec2; look: Vec2 } {
   const g = [...project.levels].sort((a, b) => a.elevation - b.elevation)[0];
   const out = levelTopology(project, g.id).exterior;
-  for (const o of project.openings) {
+  // A hinged door first: nobody calls the garage door or a patio slider the front door.
+  for (const o of [...project.openings].sort((a, b) => Number(!!a.style && a.style !== 'swing') - Number(!!b.style && b.style !== 'swing'))) {
     const w = project.walls.find((x) => x.id === o.wall), n = w && w.level === g.id && o.kind === 'door' ? out.get(w.id) : undefined;
     if (!w || !n) continue;
     const d = norm(sub(w.b, w.a)), c: Vec2 = [w.a[0] + d[0] * o.offset, w.a[1] + d[1] * o.offset];
@@ -47,9 +53,10 @@ function frontDoor(project: Project): { at: Vec2; look: Vec2 } {
 
 export function unrealScene(project: Project, sun: Sun | null, sunLabel: string): UnrealScene {
   const levels = [...project.levels].sort((a, b) => a.elevation - b.elevation);
-  const b = groundFootprint(project).flat().reduce(boxAdd, emptyBox());
+  const b = [...groundFootprint(project).flat(), ...roofEdge(project).flat()].reduce(boxAdd, emptyBox());
   const box = boxValid(b) ? b : { minX: 0, minY: 0, maxX: 1, maxY: 1 };
-  const top = levels.at(-1)!.elevation + levels.at(-1)!.height, ground = levels[0].elevation - levels[0].slab;
+  // With sloped roofs all over, the walls end lower than the storey height says.
+  const top = project.roofs?.length ? Math.max(...project.roofs.map(ridgeHeight)) : topOf(project), ground = levels[0].elevation - levels[0].slab;
   const c = buildingCentre(project), half = Math.hypot(box.maxX - box.minX, box.maxY - box.minY) / 2;
   const door = frontDoor(project), face = norm(sub(door.at, door.look));
   // Without a place, afternoon light from over the viewer's left shoulder.
@@ -80,8 +87,9 @@ export function unrealScene(project: Project, sun: Sun | null, sunLabel: string)
     bounds: { min: toUnreal([box.minX, box.maxY], ground), max: toUnreal([box.maxX, box.minY], top) },
     ground: r(ground * 100),
     lot: project.site.boundary.map((p) => toUnreal(p, ground)),
-    features: (project.site.features ?? []).filter((f) => f.kind !== 'point').map((f) => ({ name: f.name, closed: f.kind === 'area', water: WATER.test(f.name), points: f.points.map((p) => toUnreal(p, ground)) })),
+    features: (project.site.features ?? []).filter((f) => f.kind !== 'point' && !(f.kind === 'area' && WOODS.test(f.name))).map((f) => ({ name: f.name, closed: f.kind === 'area', water: WATER.test(f.name), points: f.points.map((p) => toUnreal(p, ground)) })),
     sun: { towards: [r(v[0]), r(v[2]), r(v[1])], azimuth: r(s.azimuth), elevation: r(s.elevation), label: sun && sun.elevation > 0 ? sunLabel : 'No date and place set: pleasant afternoon light' },
+    finish: { pattern: project.finish?.pattern ?? 'plain', colours: materialColours(project) },
     start: { at: toUnreal(door.at, ground + 1), look: toUnreal(door.look, ground + 1) },
     cameras,
   };
@@ -124,7 +132,12 @@ Changed the house in Atrium? Export again and unzip over this folder. The next
 time you open the project it rebuilds the house, and keeps anything you added
 yourself, such as furniture or trees.
 
-Not included yet: stairs, sloped roofs and the slope of the ground.
+The outside doors look shut, but you can walk through them.
+
+The colours and materials are in Content/Atrium/Materials. Change one there
+(brick instead of siding, say) and it stays when you export the house again.
+
+Not included yet: stairs and the slope of the ground.
 A planning aid, not a construction document or a legal survey.
 `;
 

@@ -2,7 +2,9 @@
 // doors/windows filling them, spaces with net-area quantities, all placed in
 // a site > building > storey hierarchy. GlobalIds are derived from model ids,
 // so re-exporting the same project keeps element identity stable in BIM tools.
-import { norm, signedArea, sub } from '../model/geometry';
+import * as THREE from 'three';
+import { add, mul, norm, perp, signedArea, sub } from '../model/geometry';
+import { flatParts, planeAt, roofPieces, ROOF_THICK, roofWalls, wallHeight } from '../model/roof';
 import { endConnected, footprint, levelTopology } from '../model/topology';
 import type { Project, Vec2 } from '../model/types';
 
@@ -131,7 +133,7 @@ export function toIfc(project: Project, opts: { author?: string; timestamp?: str
       const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
       const ea = endConnected(w, w.a, walls) ? w.thickness / 2 : 0;
       const eb = endConnected(w, w.b, walls) ? w.thickness / 2 : 0;
-      const h = w.height ?? level.height;
+      const h = wallHeight(project, w, level);
       const wPl = placement(stPl, [w.a[0], w.a[1], 0], d);
       const solid = extrude(rectProfile((L + eb - ea) / 2, 0, L + ea + eb, w.thickness), h);
       const wall = s.add(`IFCWALL(${G(w.id)},$,'Wall',$,$,${wPl},${shape(solid)},$,.STANDARD.)`);
@@ -161,7 +163,36 @@ export function toIfc(project: Project, opts: { author?: string; timestamp?: str
       });
     };
     slabFor(`${level.id}/slab`, level.id, -level.slab, level.slab, 'FLOOR', 'Floor slab');
-    if (li === levels.length - 1) slabFor(`${level.id}/roof`, level.id, level.height - level.slab, level.slab, 'ROOF', 'Roof slab');
+    if (li === levels.length - 1) {
+      const { flat, ceilings } = flatParts(project), rel = (z: number) => z - level.elevation;
+      flat.forEach(([outer, ...holes], i) => contained.push(s.add(`IFCSLAB(${G(`${level.id}/roof/${i}`)},$,'Roof slab',$,$,${placement(stPl, [0, 0, level.height - level.slab])},${shape(extrude(polyProfile(outer, holes), level.slab))},$,.ROOF.)`)));
+      ceilings.forEach(({ z, region: [outer, ...holes] }, i) => contained.push(s.add(`IFCCOVERING(${G(`${level.id}/ceiling/${i}`)},$,'Ceiling',$,$,${placement(stPl, [0, 0, rel(z) - 0.015])},${shape(extrude(polyProfile(outer, holes), 0.03))},$,.CEILING.)`)));
+      /** A solid between two matching outlines: corners in the first, then the same corners in the second. */
+      const between = (rings: Vec2[][], first: (p: Vec2) => number[], second: (p: Vec2) => number[]) => {
+        const all = rings.flat(), n = all.length, tris: number[][] = [];
+        const tri = THREE.ShapeUtils.triangulateShape(rings[0].map((p) => new THREE.Vector2(...p)), rings.slice(1).map((r) => r.map((p) => new THREE.Vector2(...p))));
+        for (const t of tri) {
+          const [a, b, c] = signedArea(t.map((i) => all[i])) > 0 ? t : [t[0], t[2], t[1]];
+          tris.push([a, b, c], [n + a, n + c, n + b]);
+        }
+        let start = 0;
+        rings.forEach((r, k) => {
+          const out = signedArea(r) > 0 === (k === 0);
+          r.forEach((_, i) => { const p = start + i, q = start + ((i + 1) % r.length), [a, b] = out ? [p, q] : [q, p]; tris.push([n + a, n + b, b], [n + a, b, a]); });
+          start += r.length;
+        });
+        const pts = s.add(`IFCCARTESIANPOINTLIST3D((${[...all.map(first), ...all.map(second)].map((p) => `(${p.map(num).join(',')})`).join(',')}))`);
+        return shape(s.add(`IFCTRIANGULATEDFACESET(${pts},$,.T.,(${tris.map((t) => `(${t.map((i) => i + 1).join(',')})`).join(',')}),$)`), 'Tessellation');
+      };
+      roofPieces(project).forEach(({ roof, plane, region }, i) => contained.push(s.add(`IFCSLAB(${G(`${roof.id}/slope/${i}`)},$,${str(roof.name)},$,$,${placement(stPl, [0, 0, 0])},${between(region, (p) => [p[0], p[1], rel(planeAt(plane, p))], (p) => [p[0], p[1], rel(planeAt(plane, p) - ROOF_THICK)])},$,.ROOF.)`)));
+      roofWalls(project).forEach((w, i) => {
+        const d = norm(sub(w.b, w.a)), n = perp(d), at = (off: number) => ([u, z]: Vec2) => [...add(add(w.a, mul(d, u)), mul(n, off)), rel(z)];
+        // Seen from outside, a-b runs left to right, so the outside is the first outline.
+        const [from, to] = w.kind === 'glass' ? [0.07, 0.09] : [0, 0.14];
+        const body = between([w.outline], at(from), at(to)), pl = placement(stPl, [0, 0, 0]), id = G(`${w.roof.id}/gable/${i}`);
+        contained.push(w.kind === 'glass' ? s.add(`IFCPLATE(${id},$,'Gable glass',$,$,${pl},${body},$,.CURTAIN_PANEL.)`) : s.add(`IFCWALL(${id},$,${str(w.kind === 'inside' ? 'Vault end' : 'Gable')},$,$,${pl},${body},$,.STANDARD.)`));
+      });
+    }
 
     // Spaces with net floor area quantities.
     const spaces: string[] = [];

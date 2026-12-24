@@ -3,7 +3,8 @@ import { addLevelAbove, deleteLevel, deleteWall, moveNode, restack } from '../mo
 import { add, dist, mul, norm, signedArea, sub } from '../model/geometry';
 import { clampOffset, guessUse, levelTopology } from '../model/topology';
 import { validate } from '../model/validate';
-import type { RoomUse } from '../model/types';
+import { autoRoofs, topOf } from '../model/roof';
+import type { Roof, RoofEnd, RoomUse } from '../model/types';
 import { defaultSections, type SectionCut } from '../drawing/projection';
 import { fmtArea } from '../site/bearings';
 import { setNorth } from '../site/place';
@@ -71,6 +72,7 @@ function Properties() {
         <Num label="From wall start" value={o.offset - o.width / 2} onChange={(v) => set({ offset: v + o.width / 2 })} />
         {o.kind === 'window' && <Num label="Panels" value={o.panels ?? 1} step={1} min={1} unit="" onChange={(v) => set({ panels: Math.max(1, Math.round(v)) })} />}
         <div className="btns">
+          {o.kind === 'door' && <select aria-label="Kind of door" value={o.style ?? 'swing'} onChange={(e) => { const style = e.target.value as 'swing' | 'slide' | 'overhead'; set(style === 'overhead' ? { style, width: Math.max(o.width, 2.44) } : { style, width: style === 'slide' ? Math.max(o.width, 1.8) : Math.min(o.width, 1.8) }); }}><option value="swing">Hinged</option><option value="slide">Glass slider</option><option value="overhead">Garage door</option></select>}
           {o.kind === 'door' && <button onClick={() => set({ hinge: o.hinge === 'end' ? 'start' : 'end' })}>Flip hinge</button>}
           {o.kind === 'door' && <button onClick={() => set({ swingSide: o.swingSide === 'right' ? 'left' : 'right' })}>Flip swing</button>}
           <button onClick={() => set({ kind: o.kind === 'door' ? 'window' : 'door', sill: o.kind === 'door' ? 0.9 : 0, height: o.kind === 'door' ? 1.4 : 2.1 })}>Make {o.kind === 'door' ? 'window' : 'door'}</button>
@@ -200,7 +202,71 @@ function SiteAndSections({ onLot }: { onLot: () => void }) {
   );
 }
 
-const TABS = { Properties, Levels, Schedule, Checks, Site: SiteAndSections } as const;
+const ENDS: Record<RoofEnd, string> = { gable: 'Gable', hip: 'Hip', join: 'Runs into next roof' };
+
+function RoofTab() {
+  const project = useStore((s) => s.project);
+  const roofs = project.roofs ?? [], first = roofs[0], f = project.finish ?? {};
+  const [note, setNote] = useState('');
+  const kind = !roofs.length ? 'flat' : roofs.every((r) => !r.ends.includes('gable')) ? 'hip' : roofs.every((r) => !r.ends.includes('hip')) ? 'gable' : 'mixed';
+  const cover = (end: 'gable' | 'hip') => {
+    const made = autoRoofs(project, end, first?.pitch, first?.overhang);
+    if (!made?.length) { setNote(project.walls.length ? 'Sloped roofs need square corners for now. This building has a slanted or loose outside wall.' : 'Draw or generate a building first.'); return; }
+    setNote('');
+    store.edit((p) => { p.roofs = made; });
+  };
+  const set = (id: string, patch: Partial<Roof>) => store.edit((p) => { Object.assign(p.roofs!.find((r) => r.id === id)!, patch); });
+  const all = (patch: Partial<Roof>) => store.edit((p) => { for (const r of p.roofs ?? []) Object.assign(r, patch); });
+  const colour = (key: 'siding' | 'roof' | 'trim' | 'garageDoor', label: string, now: string) => (
+    <label className="field"><span>{label}</span><input type="color" value={f[key] ?? now} onChange={(e) => store.edit((p) => { p.finish = { ...p.finish, [key]: e.target.value }; }, { coalesce: true })} /></label>
+  );
+  return (
+    <div className="props">
+      <h4>Roof</h4>
+      <div className="btns" style={{ margin: '0 0 10px' }}>
+        <button className={kind === 'flat' ? 'on' : ''} onClick={() => { setNote(''); store.edit((p) => { delete p.roofs; }); }}>Flat</button>
+        <button className={kind === 'gable' ? 'on' : ''} onClick={() => cover('gable')}>Gable</button>
+        <button className={kind === 'hip' ? 'on' : ''} onClick={() => cover('hip')}>Hip</button>
+      </div>
+      {note && <p className="muted" role="alert">{note}</p>}
+      {first && <>
+        <Num label="Pitch, all" value={first.pitch * 12} step={0.5} min={0.5} unit="in 12" dp={1} onChange={(v) => all({ pitch: Math.min(24, Math.max(0.5, v)) / 12 })} />
+        <Num label="Overhang, all" value={first.overhang} step={0.05} min={0} onChange={(v) => all({ overhang: Math.max(0, v) })} />
+        <p className="muted">Highest ridge {topOf(project).toFixed(2)} m above the floor. Moved a wall? Press Gable or Hip again to fit the roof to it.</p>
+        {roofs.map((r) => {
+          const names = r.ridge === 'x' ? ['West end', 'East end'] : ['South end', 'North end'];
+          return (
+            <div key={r.id} className="roof">
+              <h4>{r.name}</h4>
+              <Num label="Pitch" value={r.pitch * 12} step={0.5} min={0.5} unit="in 12" dp={1} onChange={(v) => set(r.id, { pitch: Math.min(24, Math.max(0.5, v)) / 12 })} />
+              <Num label="Wall top" value={r.eave} step={0.05} min={1} onChange={(v) => set(r.id, { eave: Math.max(1, v) })} />
+              <label className="field"><span>Ridge runs</span><select value={r.ridge} onChange={(e) => set(r.id, { ridge: e.target.value as 'x' | 'y' })}><option value="x">East–west</option><option value="y">North–south</option></select></label>
+              {([0, 1] as const).map((i) => (
+                <label className="field" key={i}><span>{names[i]}</span>
+                  <select value={r.ends[i] === 'gable' && r.glass?.[i] ? 'glass' : r.ends[i]} onChange={(e) => {
+                    const ends = [...r.ends] as Roof['ends'], glass = [...(r.glass ?? [false, false])] as [boolean, boolean], v = e.target.value;
+                    glass[i] = v === 'glass'; ends[i] = v === 'glass' ? 'gable' : (v as RoofEnd);
+                    set(r.id, { ends, glass });
+                  }}>{(Object.keys(ENDS) as RoofEnd[]).map((k) => <option key={k} value={k}>{ENDS[k]}</option>)}<option value="glass">Glass gable</option></select>
+                </label>
+              ))}
+              <label className="field"><span>Vaulted ceiling</span><input type="checkbox" checked={!!r.vaulted} onChange={(e) => set(r.id, { vaulted: e.target.checked || undefined })} /></label>
+            </div>
+          );
+        })}
+      </>}
+      <h4>Outside colours</h4>
+      {colour('siding', 'Siding', '#e9e4da')}
+      {colour('roof', 'Roof', '#4a4d50')}
+      {colour('trim', 'Windows and trim', '#3c3f42')}
+      {colour('garageDoor', 'Garage door', '#d9d6cf')}
+      <label className="field"><span>Siding pattern</span><select value={f.pattern ?? 'plain'} onChange={(e) => store.edit((p) => { p.finish = { ...p.finish, pattern: e.target.value as 'lap' | 'board' | 'plain' }; })}><option value="plain">Plain</option><option value="lap">Clapboard</option><option value="board">Board and batten</option></select></label>
+      <p className="muted">The pattern shows in Unreal.</p>
+    </div>
+  );
+}
+
+const TABS = { Properties, Levels, Roof: RoofTab, Schedule, Checks, Site: SiteAndSections } as const;
 
 export function Inspector({ onLot }: { onLot: () => void }) {
   const [tab, setTab] = useState<keyof typeof TABS>('Properties');

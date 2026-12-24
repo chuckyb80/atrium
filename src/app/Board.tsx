@@ -42,7 +42,7 @@ export function Board() {
       <div className="board-inner" style={{ transform: `translate(${pan[0]}px, ${pan[1]}px) scale(${zoom})` }}>
         <section>
           <h3>Plans</h3>
-          <div className="row">{set.plans.map((d, i) => card(d, () => store.set({ view: 'plan', levelId: levels[i].id })))}</div>
+          <div className="row">{set.plans.map((d, i) => card(d, () => store.set({ view: 'plan', levelId: levels[i].id })))}{set.roof && card(set.roof)}</div>
         </section>
         <section>
           <h3>Elevations</h3>

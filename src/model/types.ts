@@ -42,7 +42,38 @@ export interface Opening {
   swingSide?: 'left' | 'right';
   /** Window panels (vertical divisions). */
   panels?: number;
+  /** How a door works: hinged (the default), a glass slider, or an overhead garage door. */
+  style?: 'swing' | 'slide' | 'overhead';
 }
+
+/** `gable`: a wall runs up to the roof. `hip`: the roof slopes down here too. `join`: it runs on into the roof next door. */
+export type RoofEnd = 'gable' | 'hip' | 'join';
+
+/** A sloped roof over one rectangular part of the building. Where roofs overlap, the higher one shows. */
+export interface Roof {
+  id: string;
+  name: string;
+  /** The part of the building it covers, to the outside faces of its walls: west, south, east, north. */
+  rect: [number, number, number, number];
+  /** Top of the walls it sits on, above project zero, metres. */
+  eave: number;
+  /** Rise over run: 0.5 is 6 in 12. */
+  pitch: number;
+  overhang: number;
+  /** Which way the ridge runs: east-west (x) or north-south (y). */
+  ridge: 'x' | 'y';
+  /** The two ends of the ridge: west then east, or south then north. */
+  ends: [RoofEnd, RoofEnd];
+  /** Height of the roof surface above the wall top, at the outside of the wall. Raised-heel trusses have more. */
+  heel?: number;
+  /** The ceiling follows the roof, instead of lying flat at the wall tops. */
+  vaulted?: boolean;
+  /** Glass in the gable at that end. */
+  glass?: [boolean, boolean];
+}
+
+/** Outside colours, as #rrggbb. */
+export interface Finish { siding?: string; roof?: string; trim?: string; garageDoor?: string; pattern?: 'lap' | 'board' | 'plain' }
 
 /** A name pinned to a point. Rooms themselves are detected from the walls,
  *  and a tag names whichever detected room contains its point. */
@@ -114,6 +145,9 @@ export interface Project {
   rooms: RoomTag[];
   site: Site;
   underlays?: Underlay[];
+  /** Sloped roofs. Anything they leave uncovered keeps a flat roof. */
+  roofs?: Roof[];
+  finish?: Finish;
   /** Free text describing the brief the project was generated from. */
   brief?: string;
   updatedAt: string;

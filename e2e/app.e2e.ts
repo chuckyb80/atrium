@@ -162,3 +162,25 @@ test('asks for the place before a sun study when it is unknown', async ({ page }
   await expect(page.locator('.sun-panel')).toContainText('° above the horizon');
   await expect(page.locator('.sun-panel')).toContainText('Sunrise 7:00');
 });
+
+test('puts a gable roof on, changes its pitch, and draws a roof plan', async ({ page }) => {
+  const problems = await house(page);
+  await page.locator('.inspector nav').getByRole('button', { name: 'Roof', exact: true }).click();
+  await page.locator('.inspector').getByRole('button', { name: 'Gable', exact: true }).click();
+  await expect(page.locator('.sheet-card')).toHaveCount(10);
+  await expect(page.locator('.sheet-card', { hasText: 'Roof plan' })).toContainText('6:12');
+  await page.getByLabel('Pitch, all').fill('9');
+  await page.getByLabel('Pitch, all').press('Enter');
+  await expect(page.locator('.sheet-card', { hasText: 'Roof plan' })).toContainText('9:12');
+  await page.getByLabel('East end').first().selectOption('glass');
+  await page.waitForTimeout(600); // autosave delay
+  const p = await project(page);
+  expect(p.roofs[0].pitch).toBeCloseTo(0.75, 9);
+  expect(p.roofs[0].glass).toEqual([false, true]);
+  await page.getByRole('button', { name: '3D', exact: true }).click();
+  await expect(page.locator('.model3d canvas')).toBeVisible();
+  await page.locator('.inspector').getByRole('button', { name: 'Flat', exact: true }).click();
+  await page.waitForTimeout(600);
+  expect((await project(page)).roofs).toBeUndefined();
+  expect(problems).toEqual([]);
+});
