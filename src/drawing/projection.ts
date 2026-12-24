@@ -4,6 +4,7 @@
 import polygonClipping, { type Polygon } from 'polygon-clipping';
 import { add, dot, mul, norm, perp, sub, lineIntersection } from '../model/geometry';
 import { endConnected, footprint, levelTopology, wallRect } from '../model/topology';
+import { intersection, union } from '../model/clip';
 import { flatParts, planeAt, riseAbove, roofPieces, ROOF_THICK, roofWalls, topOf, wallHeight, type RoofPiece, type RoofWall } from '../model/roof';
 import type { Level, Opening, Project, Vec2, Wall } from '../model/types';
 import { paintOrder, type Surface } from './hidden';
@@ -33,7 +34,7 @@ function slope(view: View, { plane, region }: RoofPiece, drop: number, keepBeyon
   if (keepBeyond) {
     // Only what lies past the cut.
     const far = 1e4, o = view.origin, half: Vec2[] = [[-far, 0], [far, 0], [far, far], [-far, far]].map(([s, t]) => [o[0] + view.u[0] * s + view.v[0] * t, o[1] + view.u[1] * s + view.v[1] * t]);
-    const m = polygonClipping.intersection(region.map(shut) as Polygon, [shut(half)]);
+    const m = intersection([region.map(shut) as Polygon], [[shut(half)]]);
     if (!m.length) return null;
     rings = m[0].map((r) => r.slice(0, -1) as Vec2[]);
   }
@@ -112,6 +113,15 @@ function openingPrims(view: View, o: Opening, w: Wall, level: Level, layer: stri
       out.push(line([u, z0 + f], [u, z1 - f], layer, 'thin'));
     }
     out.push(poly([[u0 - 0.04, z0 - 0.05], [u1 + 0.04, z0 - 0.05], [u1 + 0.04, z0], [u0 - 0.04, z0]], layer, { stroke: 'thin', fill: 'white' }));
+  } else if (o.style === 'overhead') {
+    for (let i = 1; i < 4; i++) out.push(line([u0, z0 + (o.height * i) / 4], [u1, z0 + (o.height * i) / 4], layer, 'hair'));
+  } else if (o.style === 'slide') {
+    out[0] = poly([[u0, z0], [u1, z0], [u1, z1], [u0, z1]], layer, { fill: 'glass', stroke: 'medium' });
+    const n = Math.max(2, o.panels ?? 2);
+    for (let i = 1; i < n; i++) out.push(line([u0 + ((u1 - u0) * i) / n, z0], [u0 + ((u1 - u0) * i) / n, z1], layer, 'thin'));
+    // An arrow along the pane that slides.
+    const m = u0 + (u1 - u0) / (2 * n), z = (z0 + z1) / 2;
+    out.push({ kind: 'poly', rings: [[[m - 0.2, z], [m + 0.2, z], [m + 0.1, z + 0.07]]], closed: false, stroke: 'hair', layer });
   } else {
     out.push(poly([[u0 + f, z0], [u1 - f, z0], [u1 - f, z1 - f], [u0 + f, z1 - f]], layer, { stroke: 'hair' }));
     const hu = (o.hinge ?? 'start') === 'start' ? u0 + f : u1 - f;
@@ -181,9 +191,8 @@ function slopedElevation(project: Project, facing: Facing, view: View, faces: Fa
   }));
   surfaces.push(...roofSurfaces(view, project, 'A-ELEV'));
   const prims = paintOrder(surfaces).flatMap((s) => s.prims);
-  const grid = (r: Vec2[]) => shut(r).map(([x, y]) => [Math.round(x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4] as [number, number]);
-  const all = surfaces.map((s) => s.rings.map(grid) as Polygon), us = surfaces.flatMap((s) => s.rings[0].map((p) => p[0]));
-  for (const p of polygonClipping.union(all[0], ...all.slice(1))) prims.push({ kind: 'poly', rings: [p[0].slice(0, -1) as Vec2[]], closed: true, stroke: 'heavy', layer: 'A-ELEV' });
+  const us = surfaces.flatMap((s) => s.rings[0].map((p) => p[0]));
+  for (const p of union(surfaces.map((s) => s.rings.map(shut) as Polygon))) prims.push({ kind: 'poly', rings: [p[0].slice(0, -1) as Vec2[]], closed: true, stroke: 'heavy', layer: 'A-ELEV' });
   groundAndLevels(prims, levels, Math.min(...us), Math.max(...us), topOf(project), eaves(project));
   return { id: `elev-${facing}`, title: `${cap(facing)} elevation`, scale: 100, prims };
 }
@@ -288,7 +297,7 @@ export function sectionDrawing(project: Project, cut: SectionCut): Drawing {
     for (const o of project.openings.filter((o) => o.wall === f.wall.id)) prims.push(...openingPrims(view, o, f.wall, f.level, 'A-BEYOND', false));
   }
   if (cutPolys.length) {
-    const merged = polygonClipping.union(cutPolys[0], ...cutPolys.slice(1));
+    const merged = union(cutPolys);
     for (const p of merged) {
       prims.push({ kind: 'poly', rings: p.map((r) => r.slice(0, -1) as Vec2[]), closed: true, fill: 'poche', stroke: 'cut', layer: 'A-WALL' });
     }

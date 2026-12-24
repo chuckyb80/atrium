@@ -35,6 +35,7 @@ PATTERNS = {
     # Floor boards: 7 in wide, laid east-west.
     "plank": _HASH + "float row = floor(P.y / 18.0); float n = floor((P.x + H(row, 2.0) * 180.0) / 180.0); float f = frac(P.y / 18.0);\nreturn Colour * lerp(0.82, 1.1, H(row, n)) * lerp(0.7, 1.0, smoothstep(0.0, 0.03, min(f, 1 - f)));",
     "speckle": _HASH + "float3 c = floor(P / 45.0); return Colour * lerp(0.6, 1.35, H(c.x + c.z * 7.0, c.y)) * lerp(0.75, 1.2, H(floor(P.x / 500.0), floor(P.y / 500.0)));",
+    "gravel": _HASH + "float2 c = floor(P.xy / 4.0); return Colour * lerp(0.7, 1.25, H(c.x, c.y)) * lerp(0.85, 1.1, H(floor(P.x / 90.0), floor(P.y / 90.0)));",
     # Grass: soft patches at three sizes.
     "grass": _HASH + "float v = 0; float a = 0.5; float2 q = P.xy / 900.0;\nfor (int i = 0; i < 4; i++) { float2 c = floor(q); float2 f = frac(q); f = f * f * (3 - 2 * f); v += a * lerp(lerp(H(c.x, c.y), H(c.x + 1, c.y), f.x), lerp(H(c.x, c.y + 1), H(c.x + 1, c.y + 1), f.x), f.y); q *= 4.3; a *= 0.62; }\nreturn Colour * lerp(0.55, 1.5, saturate(v));",
 }
@@ -129,6 +130,10 @@ class Builder:
         for a in new:
             a.set_folder_path("Atrium/House")
             a.tags = list(a.tags) + [TAG]
+            # The outside doors look shut, but you can walk through them. Unreal turns the spaces in names into underscores.
+            if a.get_actor_label().replace("_", " ").startswith(("Front door", "Garage door", "Door ")):
+                for c in a.get_components_by_class(unreal.StaticMeshComponent):
+                    c.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
         # Walk on the real floors and through the real doorways, not rough boxes round them.
         for path in unreal.EditorAssetLibrary.list_assets(self.models):
             mesh = unreal.load_asset(path)
@@ -136,12 +141,8 @@ class Builder:
                 body = mesh.get_editor_property("body_setup")
                 if body:
                     body.set_editor_property("collision_trace_flag", unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
-            # The outside doors look shut, but you can walk through them.
-            if a.get_actor_label().startswith(("Front door", "Garage door", "Door ")):
-                for c in a.get_components_by_class(unreal.StaticMeshComponent):
-                    c.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
         self.house = new
-        self.check_size([a for a in new if not a.get_actor_label().startswith("Woods")])
+        self.check_size([a for a in new if not a.get_actor_label().startswith(("Woods", "Paving"))])
 
     def dress(self):
         """Swaps the plain imported colours for materials that stay between exports, so a change to one survives."""
@@ -160,7 +161,7 @@ class Builder:
     def surface(self, name, rgb):
         full = PACKAGE + "/Materials/" + name
         lib, assets = unreal.MaterialEditingLibrary, unreal.EditorAssetLibrary
-        pattern = {"Atrium_WallExt": self.scene["finish"]["pattern"], "Atrium_Roof": "shingle", "Atrium_Floor": "plank", "Atrium_Leaves": "speckle", "Atrium_Ground": "grass"}.get(name, "plain")
+        pattern = {"Atrium_WallExt": self.scene["finish"]["pattern"], "Atrium_Roof": "shingle", "Atrium_Floor": "plank", "Atrium_Leaves": "speckle", "Atrium_Gravel": "gravel", "Atrium_Ground": "grass"}.get(name, "plain")
         wanted = "%s %s" % (pattern, " ".join("%.4f" % v for v in rgb))
         if assets.does_asset_exist(full):
             m = unreal.load_asset(full)
@@ -271,7 +272,7 @@ class Builder:
 
     def ground(self):
         s = self.scene
-        self.shape("Plane", [0, 0, s["ground"] - 1], unreal.Rotator(), (3000, 3000, 1), self.surface("Atrium_Ground", (0.075, 0.1, 0.04)), "Ground", "Lot")
+        self.shape("Plane", [0, 0, s["ground"] - 1], unreal.Rotator(), (3000, 3000, 1), self.surface("Atrium_Ground", (0.055, 0.092, 0.026)), "Ground", "Lot")
         self.strip(s["lot"], True, 12, self.material("M_LotLine", (0.45, 0.03, 0.02)), "Lot line", 2)
         for f in s["features"]:
             m = self.material("M_Water", (0.02, 0.09, 0.16), 0.08) if f["water"] else self.material("M_SiteLine", (0.3, 0.28, 0.24))
@@ -291,6 +292,13 @@ class Builder:
         sky.light_component.set_editor_property("real_time_capture", True)
         self.spawn(unreal.ExponentialHeightFog, [0, 0, self.scene["ground"]], label="Haze", folder="Light")
         self.spawn(unreal.VolumetricCloud, [0, 0, 0], label="Clouds", folder="Light")
+        # Unreal brightens every view by a stop, which bleaches grass and shingles.
+        eye = self.spawn(unreal.PostProcessVolume, [0, 0, 0], label="Exposure", folder="Light")
+        eye.set_editor_property("unbound", True)
+        look = eye.get_editor_property("settings")
+        look.set_editor_property("override_auto_exposure_bias", True)
+        look.set_editor_property("auto_exposure_bias", 0.1)
+        eye.set_editor_property("settings", look)
         f = sun.get_actor_forward_vector()
         self.report["sun_forward"] = [f.x, f.y, f.z]
 

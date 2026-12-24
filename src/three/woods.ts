@@ -9,19 +9,38 @@ export const WOODS = /\b(woods?|forest|trees?|spruces?)\b/i;
 export const LEAVES = new THREE.MeshStandardMaterial({ color: 0x2f4a30, roughness: 1, side: THREE.DoubleSide });
 LEAVES.name = 'Atrium_Leaves';
 
+export const PAVING = /\b(drive|driveway|patio|walk|path|parking|deck)\b/i;
+export const GRAVEL = new THREE.MeshStandardMaterial({ color: 0x8d8a83, roughness: 1 });
+GRAVEL.name = 'Atrium_Gravel';
+
+/** Driveways, patios and walks, lying just above the ground. */
+export function pavingMeshes(project: Project, groundZ: number): THREE.Mesh[] {
+  return (project.site.features ?? []).filter((f) => f.kind === 'area' && PAVING.test(f.name)).map((f) => {
+    const geo = new THREE.ExtrudeGeometry(new THREE.Shape(f.points.map((p) => new THREE.Vector2(p[0], p[1]))), { depth: 0.05, bevelEnabled: false });
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, GRAVEL);
+    mesh.position.y = groundZ;
+    mesh.name = 'Paving';
+    mesh.receiveShadow = true;
+    return mesh;
+  });
+}
+
 /** Steady pseudo-random numbers: the same woods every time. */
 const noise = (a: number, b: number, c = 0) => { const v = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453; return v - Math.floor(v); };
 
-/** Where the trees stand: about one every 5 m, clear of the building, and not beyond what you can see. */
+/** Where the trees stand: about one every 5 m, clear of the building and paving, and not beyond what you can see. */
 export function treeSpots(project: Project, clear = 9, reach = 110, most = 700): { at: Vec2; height: number }[] {
   const areas = (project.site.features ?? []).filter((f) => f.kind === 'area' && WOODS.test(f.name)).map((f) => f.points);
+  const paved = (project.site.features ?? []).filter((f) => f.kind === 'area' && PAVING.test(f.name)).map((f) => f.points);
+  const near = (at: Vec2, r: Vec2[], m: number) => pointInPolygon(at, r) || r.some((p, k) => projectToSegment(at, p, r[(k + 1) % r.length]).d < m);
   const ground = [...project.levels].sort((a, b) => a.elevation - b.elevation)[0], walls = ground ? footprint(project, ground.id) : [];
   if (!areas.length || !walls.length) return [];
   const b = walls.flat().reduce(boxAdd, emptyBox()), cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2, step = 4.6, out: { at: Vec2; height: number; d: number }[] = [];
   for (let i = -Math.ceil(reach / step); i <= reach / step; i++) for (let j = -Math.ceil(reach / step); j <= reach / step; j++) {
     const at: Vec2 = [cx + (i + (noise(i, j) - 0.5) * 0.85) * step, cy + (j + (noise(i, j, 1) - 0.5) * 0.85) * step], d = Math.hypot(at[0] - cx, at[1] - cy);
     if (d > reach || !areas.some((a) => pointInPolygon(at, a))) continue;
-    if (walls.some((r) => pointInPolygon(at, r) || r.some((p, k) => projectToSegment(at, p, r[(k + 1) % r.length]).d < clear))) continue;
+    if (walls.some((r) => near(at, r, clear)) || paved.some((r) => near(at, r, 2.5))) continue;
     out.push({ at, d, height: 8 + noise(i, j, 2) * 7 });
   }
   return out.sort((p, q) => p.d - q.d).slice(0, most).map(({ at, height }) => ({ at, height }));

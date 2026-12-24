@@ -1,25 +1,16 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { elevationDrawing, sectionDrawing } from '../drawing/projection';
+import { roofPlanDrawing } from '../drawing/plan';
 import { paintOrder } from '../drawing/hidden';
 import { toIfc } from '../export/ifc';
 import { buildModel } from '../three/build';
 import { emptyProject } from './factory';
+import { house } from './testing';
 import { pointInPolygon } from './geometry';
 import { autoRoofs, flatParts, planeAt, ridgeHeight, roofHeight, roofPieces, roofWalls, ROOF_THICK, topOf, wallHeight, wings, type RoofPiece } from './roof';
 import type { Project, Roof, Vec2 } from './types';
 
-/** Walls round an outline given to their outside faces. */
-export function house(outline: Vec2[], height = 2.5): Project {
-  const p = emptyProject('Test'), t = 0.2, n = outline.length;
-  p.levels = [{ id: 'l', name: 'Ground', elevation: 0, height, slab: 0.25 }];
-  // Move each side in by half a wall. The outline runs counter-clockwise, so "in" is to the left.
-  const side = outline.map((a, i) => { const b = outline[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]); return { a, d: [(b[0] - a[0]) / L, (b[1] - a[1]) / L] as Vec2 }; });
-  const c = side.map((s, i) => { const q = side[(i + n - 1) % n]; return [s.a[0] - (s.d[1] + q.d[1]) * t / 2, s.a[1] + (s.d[0] + q.d[0]) * t / 2] as Vec2; });
-  p.walls = c.map((a, i) => ({ id: `w${i}`, level: 'l', a, b: c[(i + 1) % n], thickness: t }));
-  p.openings = []; p.rooms = [];
-  return p;
-}
 const L_SHAPE: Vec2[] = [[0, 0], [18, 0], [18, 7], [8, 7], [8, 16], [0, 16]];
 const roof = (over: Partial<Roof> = {}): Roof => ({ id: 'r', name: 'R', rect: [0, 0, 12, 8], eave: 2.5, pitch: 0.5, overhang: 0.5, ridge: 'x', ends: ['gable', 'gable'], ...over });
 const covers = (x: RoofPiece, p: Vec2) => pointInPolygon(p, x.region[0]) && !x.region.slice(1).some((h) => pointInPolygon(p, h));
@@ -124,6 +115,33 @@ describe('sloped roofs', () => {
     for (let m = 0; m < 500; m++) { const q: Vec2 = [rnd() * 12, rnd() * 8]; expect(pieces.filter((x) => covers(x, q))).toHaveLength(1); }
   });
 
+  it('ends a low roof inside the tall wall it runs up to, and lets a joined one carry on over it', () => {
+    const p = house(L_SHAPE);
+    p.walls.push({ id: 'mid', level: 'l', a: [0.1, 6.9], b: [7.9, 6.9], thickness: 0.2 });
+    // The north leg stands tall; the south wing runs along its foot, 0.2 m thick wall between them.
+    p.roofs = [roof({ id: 'low', rect: [0, 0, 18, 7] }), roof({ id: 'tall', rect: [0, 7, 8, 16], eave: 3.6, ridge: 'y', ends: ['gable', 'gable'] })];
+    p.walls.find((w) => w.id === 'mid')!.height = 3.6;
+    const low = roofPieces(p).filter((x) => x.roof.id === 'low'), at = (q: Vec2) => low.some((x) => covers(x, q));
+    expect(at([4, 6.85])).toBe(true);
+    expect(at([4, 6.95])).toBe(false);
+    expect(at([12, 6.95])).toBe(true);
+    // Joined and higher, the same wing runs unbroken over the wall.
+    p.roofs[1] = roof({ id: 'tall', rect: [0, 7, 8, 16], eave: 2.9, ridge: 'y', pitch: 0.2, ends: ['gable', 'gable'] });
+    p.roofs[0] = roof({ id: 'low', rect: [0, 0, 18, 7], ridge: 'x' });
+    p.roofs.push(roof({ id: 'over', rect: [8, 0, 18, 7], ends: ['join', 'gable'], pitch: 0.9 }));
+    const whole = roofPieces(p);
+    for (let x = 0.3; x < 17.7; x += 0.37) for (let y = 0.3; y < 6.7; y += 0.31) expect(whole.some((q) => covers(q, [x, y])), `${x}, ${y}`).toBe(true);
+  });
+
+  it('makes one roof of parts that lie in one plane', () => {
+    const p = emptyProject('x');
+    p.roofs = [roof({ rect: [0, 0, 5, 8], ends: ['gable', 'join'] }), roof({ id: 'b', rect: [5, 0, 9, 8], ends: ['join', 'join'], vaulted: true }), roof({ id: 'c', rect: [9, 0, 16, 8], ends: ['join', 'gable'] })];
+    const whole = emptyProject('y');
+    whole.roofs = [roof({ rect: [0, 0, 16, 8] })];
+    const shape = (q: Project) => roofPieces(q).map((x) => x.region[0].map((v) => v.map((n) => n.toFixed(3)).join()).sort().join(' ')).sort();
+    expect(shape(p)).toEqual(shape(whole));
+  });
+
   it('keeps an eave that hangs over a lower roof', () => {
     const p = emptyProject('x');
     p.roofs = [roof({ id: 'low', rect: [8, 0, 18, 8], ends: ['join', 'gable'] }), roof({ id: 'high', rect: [0, 0, 8, 8], eave: 3.7, ridge: 'y', ends: ['hip', 'hip'] })];
@@ -192,5 +210,21 @@ describe('sloped roofs', () => {
     const p = house(L_SHAPE), before = JSON.stringify([elevationDrawing(p, 'south'), toIfc(p, { timestamp: 't' })]);
     p.roofs = [];
     expect(JSON.stringify([elevationDrawing(p, 'south'), toIfc(p, { timestamp: 't' })])).toBe(before);
+  });
+
+  it('draws and builds 60 random houses with wings of every size and height', () => {
+    for (let k = 0; k < 60; k++) {
+      const a = 5 + rnd() * 9, b = 5 + rnd() * 9, c = 3 + rnd() * 7, d = 3 + rnd() * 7;
+      const p = house([[0, 0], [a + c, 0], [a + c, b * (0.4 + rnd() * 0.5)], [a, b * 0.4 + 0.001 * k], [a, b + d], [0, b + d]].map((q, i, all) => (i === 3 ? [q[0], all[2][1]] : q) as Vec2));
+      p.roofs = autoRoofs(p, rnd() < 0.5 ? 'gable' : 'hip', 0.2 + rnd() * 0.9, rnd() * 0.8)!;
+      p.roofs[1].eave += rnd() < 0.5 ? 0 : rnd() * 1.5;
+      p.roofs[1].pitch = 0.2 + rnd() * 0.9;
+      if (rnd() < 0.4) p.roofs[1].vaulted = true;
+      for (const f of ['south', 'north', 'east', 'west'] as const) expect(elevationDrawing(p, f).prims.length).toBeGreaterThan(8);
+      expect(sectionDrawing(p, { id: 'x', name: 'x', axis: 'x', at: a / 2 + 0.01, look: 1 }).prims.length).toBeGreaterThan(5);
+      expect(roofPlanDrawing(p)!.prims.length).toBeGreaterThan(5);
+      buildModel(p).traverse((o) => { if (o.name === 'Roof') expect(Number.isFinite(volume(o))).toBe(true); });
+      expect(toIfc(p)).not.toMatch(/NaN|Infinity|undefined/);
+    }
   });
 });

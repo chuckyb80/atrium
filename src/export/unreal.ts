@@ -1,7 +1,7 @@
 // What Unreal Engine needs besides the 3D model: the lot, the sun and good places to
 // stand, already in Unreal's axes, so the import script only has to place things.
 // Atrium and Unreal stay separate programs that pass files (their licences do not mix).
-import { boxAdd, boxValid, emptyBox, norm, perp, pointInPolygon, sub } from '../model/geometry';
+import { boxAdd, boxValid, emptyBox, norm, perp, pointInPolygon, projectToSegment, sub } from '../model/geometry';
 import { ridgeHeight, roofEdge, topOf } from '../model/roof';
 import { levelTopology } from '../model/topology';
 import type { Project, Vec2 } from '../model/types';
@@ -9,7 +9,7 @@ import { WATER } from '../drawing/site';
 import { buildingCentre, groundFootprint } from '../site/place';
 import { sunVector, type Sun } from '../site/sun';
 import { materialColours } from '../three/build';
-import { WOODS } from '../three/woods';
+import { PAVING, treeSpots, WOODS } from '../three/woods';
 
 type V3 = [number, number, number];
 const r = (v: number) => Math.round(v * 1000) / 1000 || 0;
@@ -64,8 +64,13 @@ export function unrealScene(project: Project, sun: Sun | null, sunLabel: string)
   const v = sunVector(s, project.site.north);
 
   const cameras: UnrealScene['cameras'] = [];
-  const side = perp(face), far = half * 2.3 + 4;
-  const from = (f: number, g: number): Vec2 => [c[0] + (face[0] * f + side[0] * g) * far, c[1] + (face[1] * f + side[1] * g) * far];
+  const side = perp(face), far = half * 2.3 + 4, trees = treeSpots(project);
+  /** Outside looking at the house, stepping closer until no tree is in the way. */
+  const from = (f: number, g: number): Vec2 => {
+    const spot = (k: number): Vec2 => [c[0] + (face[0] * f + side[0] * g) * far * k, c[1] + (face[1] * f + side[1] * g) * far * k];
+    for (let k = 1; k > 0.55; k -= 0.05) if (trees.every((t) => projectToSegment(t.at, spot(k), c).d > 3.2)) return spot(k);
+    return spot(0.6);
+  };
   const mid = (ground + top) / 2;
   cameras.push({ name: 'Front corner', at: toUnreal(from(0.8, 0.6), ground + EYE), look: toUnreal(c, mid), lens: 28 });
   cameras.push({ name: 'Front corner, other side', at: toUnreal(from(0.8, -0.6), ground + EYE), look: toUnreal(c, mid), lens: 28 });
@@ -75,11 +80,24 @@ export function unrealScene(project: Project, sun: Sun | null, sunLabel: string)
   const rooms = levels.flatMap((l) => levelTopology(project, l.id).rooms.map((x) => ({ l, x }))).filter(({ x }) => !/stair|hall/i.test(x.name)).sort((p, q) => q.x.netArea - p.x.netArea).slice(0, 4);
   for (const { l, x } of rooms) {
     const m: Vec2 = [x.net.reduce((a, p) => a + p[0], 0) / x.net.length, x.net.reduce((a, p) => a + p[1], 0) / x.net.length];
-    const corner = [...x.net].sort((p, q) => Math.hypot(q[0] - m[0], q[1] - m[1]) - Math.hypot(p[0] - m[0], p[1] - m[1]))[0];
+    // Not beside a door: they stand open, and would fill the picture.
+    const doors = project.openings.flatMap((o) => { const w = o.kind === 'door' ? project.walls.find((q) => q.id === o.wall && q.level === l.id) : undefined; if (!w) return []; const d = norm(sub(w.b, w.a)); return [[w.a[0] + d[0] * o.offset, w.a[1] + d[1] * o.offset] as Vec2]; });
+    const corners = [...x.net].sort((p, q) => Math.hypot(q[0] - m[0], q[1] - m[1]) - Math.hypot(p[0] - m[0], p[1] - m[1]));
+    const corner = corners.find((p) => doors.every((d) => Math.hypot(d[0] - p[0], d[1] - p[1]) > 1.7)) ?? corners[0];
     const inward = norm(sub(m, corner)), at: Vec2 = [corner[0] + inward[0] * 0.45, corner[1] + inward[1] * 0.45];
     if (!pointInPolygon(at, x.net)) continue;
     cameras.push({ name: `${x.name} (${l.name})`, at: toUnreal(at, l.elevation + EYE), look: toUnreal([m[0] + inward[0], m[1] + inward[1]], l.elevation + 1.3), lens: 18 });
   }
+
+  // Standing back from each glass gable, looking out.
+  for (const q of project.roofs ?? []) q.glass?.forEach((on, i) => {
+    if (!on || q.ends[i] !== 'gable') return;
+    const [x0, y0, x1, y1] = q.rect, alongX = q.ridge === 'x', s = i ? -1 : 1;
+    const g: Vec2 = alongX ? [i ? x1 : x0, (y0 + y1) / 2] : [(x0 + x1) / 2, i ? y1 : y0];
+    const at = [6.5, 5.5, 4.5, 3.5, 2.5].map((d): Vec2 => (alongX ? [g[0] + s * d, g[1]] : [g[0], g[1] + s * d])).find((p) => levels.some((l) => levelTopology(project, l.id).rooms.some((x) => pointInPolygon(p, x.net))));
+    const l = levels[levels.length - 1];
+    if (at) cameras.push({ name: `Out through the glass (${q.name})`, at: toUnreal(at, l.elevation + EYE), look: toUnreal(g, l.elevation + 2), lens: 16 });
+  });
 
   return {
     format: 'atrium-unreal', version: 1, name: project.name, model: 'building.glb',
@@ -87,7 +105,7 @@ export function unrealScene(project: Project, sun: Sun | null, sunLabel: string)
     bounds: { min: toUnreal([box.minX, box.maxY], ground), max: toUnreal([box.maxX, box.minY], top) },
     ground: r(ground * 100),
     lot: project.site.boundary.map((p) => toUnreal(p, ground)),
-    features: (project.site.features ?? []).filter((f) => f.kind !== 'point' && !(f.kind === 'area' && WOODS.test(f.name))).map((f) => ({ name: f.name, closed: f.kind === 'area', water: WATER.test(f.name), points: f.points.map((p) => toUnreal(p, ground)) })),
+    features: (project.site.features ?? []).filter((f) => f.kind !== 'point' && !(f.kind === 'area' && (WOODS.test(f.name) || PAVING.test(f.name)))).map((f) => ({ name: f.name, closed: f.kind === 'area', water: WATER.test(f.name), points: f.points.map((p) => toUnreal(p, ground)) })),
     sun: { towards: [r(v[0]), r(v[2]), r(v[1])], azimuth: r(s.azimuth), elevation: r(s.elevation), label: sun && sun.elevation > 0 ? sunLabel : 'No date and place set: pleasant afternoon light' },
     finish: { pattern: project.finish?.pattern ?? 'plain', colours: materialColours(project) },
     start: { at: toUnreal(door.at, ground + 1), look: toUnreal(door.look, ground + 1) },

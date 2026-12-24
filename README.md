@@ -20,6 +20,10 @@ Licensed under the **GNU AGPL-3.0-or-later** (see `LICENSE`).
   wall gives you two rooms with live net areas.
 - **Drawings board.** Plans, four elevations, two sections and the site plan, with ISO 128
   line weights, AIA layers, dimension chains, door swings and stairs.
+- **Sloped roofs.** Gable and hip roofs, several per house, joined where they meet. Set the pitch,
+  overhang, wall height, ridge direction and what each end does, including a **glass gable** over a
+  vaulted room. The slopes, gables and ceilings show in every drawing, the 3D view and the exports,
+  and a roof plan gives the outline and the pitch of each slope.
 - **Your real lot.** Paste the bearings from a deed ("thence N 41 degrees 22 minutes 9 seconds E
   318.46 feet...") or open a KML, GPX, GeoJSON or Lot Mapper file. Atrium draws the lot, says how
   well the deed closes and how its area compares with the one stated, then lets you drag and turn
@@ -30,11 +34,12 @@ Licensed under the **GNU AGPL-3.0-or-later** (see `LICENSE`).
 - **Checks.** Flags the building crossing the lot line or your setback, openings outside walls, heads above the ceiling, rooms you can't reach
   through doors, and tiny rooms.
 - **Exports.** PDF drawing set (A3 sheets with title blocks), **IFC4** (spaces, storeys,
-  walls with voids, doors, windows, slabs and roof; validated with web-ifc), **DXF R12**
+  walls with voids, doors, windows, slabs and roofs; validated with web-ifc), **DXF R12**
   (validated with ezdxf), SVG and glTF (.glb).
 - **Unreal Engine.** Export a ready-to-open Unreal project: the house, its lot, brooks, the sun
   from the sun study, and cameras inside and out. Double-click it and the house builds itself; export
-  again after a change and it rebuilds, keeping whatever you added in Unreal.
+  again after a change and it rebuilds, keeping whatever you added in Unreal. Siding, shingles, gravel
+  and trees come along, in materials you can swap for your own.
 - **3D.** A three.js model with shadows and a "show up to level" cutaway.
 
 ## Run it
@@ -85,7 +90,7 @@ npm test
 ```
 
 The suite covers deeds (200 random lots, round trip), map files, sun positions against 100 values
-from pvlib, room detection, the generator across six briefs (every result valid and
+from pvlib, room detection, sloped roofs (300 random groups of joined roofs), surfaces that would flicker in 3D, the generator across six briefs (every result valid and
 reachable), editing, IFC parsing with web-ifc, and a DXF structure check. One test runs an
 `ezdxf` audit and needs Python with `pip install ezdxf`.
 
@@ -112,6 +117,8 @@ GitHub Actions runs all of this on every pull request.
 - Lots are a planning aid, not a legal survey. Bearings are used as written; old deeds often use
   magnetic north, which you can correct by hand or by adding a map file. Old units (chains, rods,
   links) are read in feet of 0.3048 m.
+- Roofs are drawn as shapes, not framing: no trusses, rafters, snow loads or valley flashing. Each roof
+  covers one rectangle, so roofs over angled wings are not supported.
 - The sun study assumes flat ground with no trees, hills or neighbouring buildings.
 
 ## Unreal Engine
@@ -125,7 +132,12 @@ be combined with copyleft code such as Atrium's, so no Atrium code goes into the
 two scripts that do go in it live in `integrations/unreal` under the **MIT License**. Keep it that way:
 contributions to that folder must be MIT, and must not copy from the rest of Atrium.
 
-Not carried over yet: stairs, sloped roofs and the slope of the ground.
+Areas on the site named *woods*, *forest* or *trees* fill with spruces, and areas named *driveway*,
+*patio*, *walk* or *parking* are laid in gravel. The trees are placeholders, not a survey of yours.
+Materials live in `Content/Atrium/Materials` and stay as you leave them unless you change that colour
+in Atrium.
+
+Not carried over yet: stairs and the slope of the ground.
 
 ## Layout
 

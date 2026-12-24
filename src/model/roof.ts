@@ -1,9 +1,10 @@
 // Sloped roofs. Each roof covers one rectangle and is the lowest of its own planes; where
 // roofs overlap, the highest shows. Working out which piece of which plane shows, once and
 // in plan, gives clean valleys to the 3D view, the drawings and every export alike.
-import polygonClipping, { type MultiPolygon, type Polygon } from 'polygon-clipping';
+import type { MultiPolygon, Polygon } from 'polygon-clipping';
+import { difference, intersection, union } from './clip';
 import { pointInPolygon, uid } from './geometry';
-import { footprint } from './topology';
+import { footprint, levelTopology, wallRect } from './topology';
 import type { Level, Project, Roof, RoofEnd, Vec2, Wall } from './types';
 
 /** Vertical thickness of a roof, metres. */
@@ -41,13 +42,6 @@ function keep(poly: Vec2[], [a, b, c]: Plane): Vec2[] {
   }
   return out;
 }
-/** Runs a clipping step on slightly rounded corners: nearly touching lines can trip the library up, and rounding a little more settles it. */
-function clip(run: (snap: (p: Polygon) => Polygon) => MultiPolygon): MultiPolygon {
-  for (const step of [1e-7, 1e-5, 1e-4, 1e-3]) {
-    try { return run((p) => p.map((r) => r.map(([x, y]) => [Math.round(x / step) * step, Math.round(y / step) * step] as [number, number]))); } catch { /* try coarser */ }
-  }
-  throw new Error('These roofs overlap in a way that cannot be worked out. Move one of them a little.');
-}
 const minus = (p: Plane, q: Plane): Plane => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
 const area = (p: Vec2[]) => Math.abs(p.reduce((s, a, i) => { const b = p[(i + 1) % p.length]; return s + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2;
 
@@ -84,8 +78,20 @@ export function roofOutline(r: Roof, all: Roof[] = [r]): Rect {
   return out;
 }
 
+/** Walls that stand between a high roof and a low one, from the middle to the face on the high side, and the low side's direction. */
+function tallWalls(project: Project) {
+  const top = topLevel(project);
+  return (top ? project.walls.filter((w) => w.level === top.id) : []).flatMap((w) => {
+    const rise = riseAbove(project, w, top!);
+    if (!rise) return [];
+    const h = w.thickness / 2, L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), d: Vec2 = [(w.b[0] - w.a[0]) / L, (w.b[1] - w.a[1]) / L], o = rise.out;
+    const at = (p: Vec2, s: number, t: number): Vec2 => [p[0] + d[0] * s + o[0] * t, p[1] + d[1] * s + o[1] * t];
+    return [{ low: at([(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2], 0, h + 0.3), high: at([(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2], 0, -h - 0.3), inner: [at(w.a, -h, 0), at(w.b, h, 0), at(w.b, h, -h - 0.02), at(w.a, -h, -h - 0.02)], body: [at(w.a, -h, h), at(w.b, h, h), at(w.b, h, -h), at(w.a, -h, -h)] }];
+  });
+}
+
 export function roofPieces(project: Project): RoofPiece[] {
-  const roofs = project.roofs ?? [];
+  const roofs = project.roofs ?? [], tall = tallWalls(project);
   // Each roof as convex pieces: the part of the outline where that plane is the lowest.
   const raw = roofs.map((r) => {
     const planes = roofPlanes(r), outline = corners(roofOutline(r, roofs));
@@ -100,8 +106,10 @@ export function roofPieces(project: Project): RoofPiece[] {
     if (r.ends[0] === 'join') own[i0] = r.rect[i0];
     if (r.ends[1] === 'join') own[i0 + 2] = r.rect[i0 + 2];
     const allowed = joins ? [closed(corners(own)), ...roofs.filter((q) => q !== r).map((q) => closed(corners(q.rect)))] : null;
+    // A low roof ends inside the tall wall it runs up to, not on the far side of it.
+    const ends = tall.filter((w) => inRect(r.rect, w.low));
     for (const { plane, poly } of raw[i]) {
-      const cuts: Polygon[] = [];
+      const cuts: Polygon[] = ends.flatMap((w) => roofs.flatMap((q, j) => (q !== r && inRect(q.rect, w.high) ? raw[j].flatMap((other) => { const c = keep(other.poly, minus(other.plane, plane)); return c.length > 2 ? intersection([closed(c)], [closed(w.inner)]) : []; }) : [])));
       roofs.forEach((q, j) => {
         if (i === j) return;
         const t = territory(q, roofs);
@@ -114,26 +122,39 @@ export function roofPieces(project: Project): RoofPiece[] {
           if (c.length > 2 && area(c) > 1e-6) cuts.push(closed(c));
         }
       });
-      const left = clip((snap) => {
-        const whole = allowed ? polygonClipping.intersection(snap(closed(poly)), polygonClipping.union(snap(allowed[0]), ...allowed.slice(1).map(snap))) : [snap(closed(poly))];
-        return cuts.length && whole.length ? polygonClipping.difference(whole, ...cuts.map(snap)) : whole;
-      });
+      const whole = allowed ? intersection([closed(poly)], union(allowed)) : [closed(poly)];
+      const left = cuts.length ? difference(whole, cuts) : whole;
       for (const p of left) {
         const region = p.map((ring) => ring.slice(0, -1).map((v) => [v[0], v[1]] as Vec2)).filter((ring) => area(ring) > 1e-4);
         if (region.length) out.push({ roof: r, plane, region });
       }
     }
   });
-  return out;
+  // Roofs in one plane read as one roof: no joint where only the rooms below differ.
+  const merged: RoofPiece[] = [], used = new Set<RoofPiece>();
+  for (const x of out) {
+    if (used.has(x)) continue;
+    const same = out.filter((y) => !used.has(y) && y.plane.every((v, i) => Math.abs(v - x.plane[i]) < 1e-6));
+    same.forEach((y) => used.add(y));
+    if (same.length === 1) merged.push(x);
+    else for (const p of union(same.map((y) => y.region.map((r) => [...r, r[0]].map((v) => [v[0], v[1]] as [number, number]))))) {
+      merged.push({ roof: x.roof, plane: x.plane, region: p.map((r) => straighten(r.slice(0, -1).map((v) => [v[0], v[1]] as Vec2))).filter((r) => area(r) > 1e-4) });
+    }
+  }
+  return merged;
 }
+
+/** Drops corners that lie on a straight line. */
+const straighten = (r: Vec2[]) => r.filter((p, i) => {
+  const a = r[(i + r.length - 1) % r.length], b = r[(i + 1) % r.length];
+  return Math.abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) > 1e-6 * Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1]));
+});
 
 /** Outside edge of all sloped roofs together. */
 export function roofEdge(project: Project): Vec2[][] {
   const pieces = roofPieces(project);
   if (!pieces.length) return [];
-  const grid = (p: Vec2) => [Math.round(p[0] * 1e4) / 1e4, Math.round(p[1] * 1e4) / 1e4] as [number, number];
-  const all = pieces.map((x) => x.region.map((r) => [...r, r[0]].map(grid)) as Polygon);
-  return polygonClipping.union(all[0], ...all.slice(1)).map((p) => p[0].slice(0, -1).map((v) => [v[0], v[1]] as Vec2));
+  return union(pieces.map((x) => x.region.map((r) => [...r, r[0]].map((p) => [p[0], p[1]] as [number, number])))).map((p) => p[0].slice(0, -1).map((v) => [v[0], v[1]] as Vec2));
 }
 
 export interface RoofWall {
@@ -148,7 +169,7 @@ export interface RoofWall {
 
 /** Walls between the wall tops and the roof: gables, raised heels, and the ends of vaulted ceilings. */
 export function roofWalls(project: Project): RoofWall[] {
-  const roofs = project.roofs ?? [], out: RoofWall[] = [];
+  const roofs = project.roofs ?? [], out: RoofWall[] = [], tall = tallWalls(project);
   for (const r of roofs) {
     const c = corners(r.rect);
     c.forEach((a, k) => {
@@ -165,6 +186,8 @@ export function roofWalls(project: Project): RoofWall[] {
       const N = steps.length - 1, top: { s: number; z: number | null; inside: boolean }[] = [];
       for (const s of steps) {
         const p = at(Math.min(L - 1e-4, Math.max(1e-4, s)), 1e-4), beyond = at(Math.min(L - 0.02, Math.max(0.02, s)), -0.1);
+        // A tall wall already closes this side.
+        if (tall.some((w) => [0.05, -0.05].some((off) => pointInPolygon(at(Math.min(L - 0.02, Math.max(0.02, s)), off), w.body)) && inRect(r.rect, w.low))) { top.push({ s, inside: false, z: null }); continue; }
         const e = at(s, 0), mine = roofHeight(r, e), best = Math.max(...roofs.filter((q) => inRect(q.rect, p)).map((q) => roofHeight(q, e)));
         const next = roofs.filter((q) => q !== r && inRect(q.rect, beyond)), inside = !!r.vaulted && next.length > 0 && !next.some((q) => q.vaulted);
         top.push({ s, inside, z: inside ? best - ROOF_THICK : end !== undefined && r.ends[end] === 'join' ? null : mine >= best - 1e-4 ? mine - ROOF_THICK : null });
@@ -192,16 +215,17 @@ export function flatParts(project: Project): { flat: Vec2[][][]; ceilings: { z: 
   const top = topLevel(project), roofs = project.roofs ?? [];
   const fp = top ? footprint(project, top.id) : [];
   if (!roofs.length || !fp.length) return { flat: fp.map((r) => [r]), ceilings: [] };
-  const rings = (m: ReturnType<typeof polygonClipping.union>) => m.map((p) => p.map((r) => r.slice(0, -1).map((v) => [v[0], v[1]] as Vec2))).filter((p) => area(p[0]) > 0.01);
+  const rings = (m: MultiPolygon) => m.map((p) => p.map((r) => r.slice(0, -1).map((v) => [v[0], v[1]] as Vec2))).filter((p) => area(p[0]) > 0.01);
   const all = fp.map(closed), covers = roofs.map((r) => closed(corners(r.rect)));
-  const flat = rings(polygonClipping.difference(all, ...covers));
+  const flat = rings(difference(all, covers));
   const vaults = roofs.filter((r) => r.vaulted).map((r) => closed(corners(r.rect)));
+  // A ceiling stops at the inside of outside walls, and at walls between a high roof and a low one.
+  const walls = project.walls.filter((w) => w.level === top!.id), out = levelTopology(project, top!.id).exterior;
+  const stops = walls.filter((w) => out.has(w.id) || riseAbove(project, w, top!)).map((w) => closed(wallRect(w, walls)));
   const done: Polygon[] = [...vaults], ceilings: { z: number; region: Vec2[][] }[] = [];
   // Where two roofs share a room, its ceiling lies at the lower walls.
   for (const r of roofs.filter((q) => !q.vaulted).sort((p, q) => q.eave - p.eave)) {
-    let m = polygonClipping.intersection(all, closed(corners(r.rect)));
-    if (done.length && m.length) m = polygonClipping.difference(m, ...done);
-    for (const region of rings(m)) ceilings.push({ z: r.eave, region });
+    for (const region of rings(difference(intersection(all, [closed(corners(r.rect))]), [...done, ...stops]))) ceilings.push({ z: r.eave, region });
     done.push(closed(corners(r.rect)));
   }
   return { flat, ceilings };

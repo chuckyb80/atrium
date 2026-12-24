@@ -184,7 +184,8 @@ export function roofPlanDrawing(project: Project): Drawing | null {
   const prims: Prim[] = [];
   for (const { region } of pieces) prims.push({ kind: 'poly', rings: region, closed: true, fill: 'white', stroke: 'medium', layer: 'A-ROOF' });
   for (const { region } of flatParts(project).flat.map((region) => ({ region }))) prims.push({ kind: 'poly', rings: region, closed: true, fill: 'white', stroke: 'medium', layer: 'A-ROOF' });
-  for (const ring of footprint(project, top)) prims.push(poly(ring, 'A-WALL', { stroke: 'thin', dash: 'dash' }));
+  // Posts are too small to show under a roof.
+  for (const ring of footprint(project, top)) if (Math.abs(signedArea(ring)) > 0.5) prims.push(poly(ring, 'A-WALL', { stroke: 'thin', dash: 'dash' }));
   for (const ring of roofEdge(project)) prims.push(poly(ring, 'A-ROOF', { stroke: 'heavy' }));
   for (const { roof, plane, region } of pieces) {
     const [a, b] = plane, k = Math.hypot(a, b), size = Math.abs(signedArea(region[0]));

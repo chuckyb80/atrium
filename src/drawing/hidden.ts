@@ -1,7 +1,8 @@
 // Puts flat surfaces in painting order, far to near, so nearer ones cover what they hide.
 // Sorting by average distance goes wrong for long sloping roofs; comparing each pair where
 // they overlap on the page does not.
-import polygonClipping, { type Polygon } from 'polygon-clipping';
+import type { Polygon } from 'polygon-clipping';
+import { intersection } from '../model/clip';
 import { pointInPolygon } from '../model/geometry';
 import type { Vec2 } from '../model/types';
 import type { Prim } from './types';
@@ -15,12 +16,11 @@ export interface Surface {
 }
 const at = (s: Surface, p: Vec2) => s.depth[0] * p[0] + s.depth[1] * p[1] + s.depth[2];
 const box = (s: Surface) => s.rings[0].reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1]), Math.max(b[2], p[0]), Math.max(b[3], p[1])], [Infinity, Infinity, -Infinity, -Infinity]);
-const grid = (r: Vec2[]) => [...r, r[0]].map(([x, y]) => [Math.round(x * 1e5) / 1e5, Math.round(y * 1e5) / 1e5] as [number, number]);
+const shut = (r: Vec2[]) => [...r, r[0]].map(([x, y]) => [x, y] as [number, number]);
 
 /** A few places where two surfaces overlap on the page. */
 function shared(a: Surface, b: Surface): Vec2[] {
-  let m;
-  try { m = polygonClipping.intersection(a.rings.map(grid) as Polygon, b.rings.map(grid) as Polygon); } catch { return []; }
+  const m = intersection([a.rings.map(shut) as Polygon], [b.rings.map(shut) as Polygon]);
   const out: Vec2[] = [];
   for (const p of m) {
     const r = p[0].slice(0, -1) as Vec2[];

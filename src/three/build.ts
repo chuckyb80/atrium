@@ -2,11 +2,12 @@
 // three's +y is up. Walls are split into solid pieces around openings rather than
 // boolean-cut, which is exact for rectangular openings and fast to rebuild live.
 import * as THREE from 'three';
-import { add, dot, mul, norm, perp, sub } from '../model/geometry';
+import { add, dot, mul, norm, perp, projectToSegment, sub } from '../model/geometry';
 import { flatParts, planeAt, roofPieces, ROOF_THICK, roofWalls, riseAbove, wallHeight, type RoofPiece, type RoofWall } from '../model/roof';
+import { intersection } from '../model/clip';
 import { endConnected, footprint, levelTopology } from '../model/topology';
 import type { Project, Vec2 } from '../model/types';
-import { LEAVES, woodsMesh } from './woods';
+import { GRAVEL, LEAVES, pavingMeshes, woodsMesh } from './woods';
 
 export const MATERIALS = {
   wall: new THREE.MeshStandardMaterial({ color: 0xf1efe9, roughness: 0.9 }),
@@ -41,7 +42,7 @@ type Palette = ReturnType<typeof palette>;
 
 /** The solid colours by material name, linear 0-1, for tools that keep materials of their own. */
 export const materialColours = (project: Project): Record<string, [number, number, number]> => Object.fromEntries(
-  [...Object.values(palette(project)), LEAVES].flatMap((m) => (m instanceof THREE.MeshStandardMaterial && !m.transparent ? [[m.name, m.color.toArray().map((v) => Math.round(v * 1e4) / 1e4) as [number, number, number]]] : [])));
+  [...Object.values(palette(project)), LEAVES, GRAVEL].flatMap((m) => (m instanceof THREE.MeshStandardMaterial && !m.transparent ? [[m.name, m.color.toArray().map((v) => Math.round(v * 1e4) / 1e4) as [number, number, number]]] : [])));
 
 const P = (v: Vec2, y: number) => new THREE.Vector3(v[0], y, -v[1]);
 
@@ -121,14 +122,20 @@ function roofWallMeshes(w: RoofWall, m: Palette): THREE.Object3D[] {
     mesh.name = name;
     return mesh;
   };
-  if (w.kind !== 'glass') return [slab(w.outline, 0, 0.14, w.kind === 'inside' ? m.wall : m.wallExt, w.kind === 'inside' ? 'Vault end' : 'Gable')];
+  if (w.kind === 'inside') {
+    // Short of the outside walls at both ends, or its plaster would show through the siding.
+    const s = w.outline.map((q) => q[0]), lo = Math.min(...s) + 0.08, hi = Math.max(...s) - 0.08, ring = [...w.outline, w.outline[0]].map((q) => [q[0], q[1]] as [number, number]);
+    return intersection([[ring]], [[[[lo, -99], [hi, -99], [hi, 999], [lo, 999], [lo, -99]]]]).map((p) => slab(p[0].slice(0, -1).map((q) => [q[0], q[1]] as Vec2), 0, 0.14, m.wall, 'Vault end'));
+  }
+  if (w.kind !== 'glass') return [slab(w.outline, 0, 0.14, m.wallExt, 'Gable')];
   const s = w.outline.map((q) => q[0]), s0 = Math.min(...s), s1 = Math.max(...s), z0 = w.roof.eave, peak = w.outline.reduce((p, q) => (q[1] > p[1] ? q : p));
   const roofAt = (x: number) => {
     // The outline goes along the bottom, then back over the top.
     for (let i = 1; i < w.outline.length; i++) { const a = w.outline[i], b = w.outline[(i + 1) % w.outline.length]; if (a[1] === z0 && b[1] === z0) continue; if ((a[0] - x) * (b[0] - x) <= 0 && Math.abs(a[0] - b[0]) > 1e-9) return a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0]); }
     return z0;
   };
-  const F = 0.09, BEAM = 0.2, out: THREE.Object3D[] = [slab(w.outline, 0.07, 0.09, m.glass, 'Gable glass')];
+  const F = 0.09, BEAM = 0.2, mid: Vec2 = [(s0 + s1) / 2, z0 + 0.3];
+  const out: THREE.Object3D[] = [slab(w.outline.map((q) => { const v = sub(q, mid), L = Math.hypot(v[0], v[1]); return add(mid, mul(v, Math.max(0, L - 0.03) / L)); }), 0.07, 0.09, m.glass, 'Gable glass')];
   const bar = (o: Vec2[]) => out.push(slab(o, 0.02, 0.14, m.frame, 'Gable frame'));
   bar([[s0, z0], [s1, z0], [s1, z0 + 0.01], [s1 - 0.01, Math.min(z0 + BEAM, roofAt(s1 - 0.01))], [s0 + 0.01, Math.min(z0 + BEAM, roofAt(s0 + 0.01))], [s0, z0 + 0.01]]);
   for (const [a, b] of [[s0, peak[0]], [peak[0], s1]]) bar([[a, Math.max(z0, roofAt(a) - 0.14)], [b, Math.max(z0, roofAt(b) - 0.14)], [b, roofAt(b)], [a, roofAt(a)]]);
@@ -143,7 +150,7 @@ export interface BuildOptions {
   floors?: boolean;
   /** Swing the inside doors open, for walking through. */
   openDoors?: boolean;
-  /** Stand trees where the site has woods. */
+  /** Stand trees where the site has woods, and lay its driveways and patios. */
   woods?: boolean;
 }
 
@@ -161,14 +168,21 @@ export function buildModel(project: Project, opts: BuildOptions = {}): THREE.Gro
     for (const w of walls) {
       const d = norm(sub(w.b, w.a));
       const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
-      const ea = endConnected(w, w.a, walls) ? w.thickness / 2 : 0;
-      const eb = endConnected(w, w.b, walls) ? w.thickness / 2 : 0;
+      // An inside wall stops just short of an outside wall's face. Level with it, its plaster would flicker through the siding.
+      const reach = (p: Vec2) => (endConnected(w, p, walls) ? w.thickness / 2 - (!topo.exterior.has(w.id) && walls.some((x) => x !== w && topo.exterior.has(x.id) && projectToSegment(p, x.a, x.b).d < 0.02) ? 0.01 : 0) : 0);
+      const ea = reach(w.a), eb = reach(w.b);
       // Walls stop under the slab above. Running them through it puts two faces in the same plane, which flickers.
       const H = wallHeight(project, w, level, level.height - (levels[li + 1] ?? level).slab);
       const angle = Math.atan2(d[1], d[0]);
       // Siding outside, plaster inside. A box's faces run: end, start, top, bottom, right of a-b, left of a-b.
       const n = topo.exterior.get(w.id), right = perp(d).map((v) => -v) as Vec2;
-      const skin = (first: boolean, last: boolean, side = n) => side ? [last ? m.wallExt : m.wall, first ? m.wallExt : m.wall, m.wall, m.wall, dot(side, right) > 0 ? m.wallExt : m.wall, dot(side, right) > 0 ? m.wall : m.wallExt] : m.wall;
+      const post = L < 0.4 && !ea && !eb;
+      // The end of a wall shows siding only where it is flush with the outside of the wall it meets.
+      const cap = (p: Vec2, dir: Vec2, upper: boolean) => {
+        const met = walls.filter((x) => x !== w && projectToSegment(p, x.a, x.b).d < 0.02);
+        return met.length ? met.some((x) => [topo.exterior.get(x.id), upper || n ? riseAbove(project, x, level)?.out : undefined].some((o) => o && dot(o, dir) > 0.5)) : !!n || upper;
+      };
+      const skin = (first: boolean, last: boolean, side = n, upper = false) => post ? m.frame : side ? [last && cap(w.b, d, upper) ? m.wallExt : m.wall, first && cap(w.a, mul(d, -1), upper) ? m.wallExt : m.wall, m.wall, m.wall, dot(side, right) > 0 ? m.wallExt : m.wall, dot(side, right) > 0 ? m.wall : m.wallExt] : m.wall;
       // An inside wall that rises past the roof next door shows its siding there.
       const rise = n ? null : riseAbove(project, w, level), step = rise?.from ?? null;
       const at = (s: number): Vec2 => add(w.a, mul(d, s));
@@ -178,7 +192,7 @@ export function buildModel(project: Project, opts: BuildOptions = {}): THREE.Gro
         if (s1 - s0 < 1e-3 || y1 - y0 < 1e-3) return;
         const first = s0 <= -ea + 1e-6, last = s1 >= L + eb - 1e-6;
         if (step !== null && y0 < step && y1 > step) { piece(s0, s1, y0, step); piece(s0, s1, step, y1); return; }
-        const mats = step !== null && y0 >= step ? skin(true, true, rise!.out) : skin(first, last);
+        const mats = step !== null && y0 >= step ? skin(first, last, rise!.out, true) : skin(first, last);
         const b = box(s1 - s0, y1 - y0, w.thickness, mats, at((s0 + s1) / 2), level.elevation + y0, angle);
         b.name = 'Wall';
         g.add(b);
@@ -187,33 +201,40 @@ export function buildModel(project: Project, opts: BuildOptions = {}): THREE.Gro
       for (const o of ops) {
         const o0 = o.offset - o.width / 2, o1 = o.offset + o.width / 2;
         piece(s, o0, 0, H);
-        piece(o0, o1, 0, o.sill);
-        piece(o0, o1, Math.min(H, o.sill + o.height), H);
+        // Let in a hair at the sides, so no light shows through the joints.
+        piece(o0 - 0.002, o1 + 0.002, 0, o.sill);
+        piece(o0 - 0.002, o1 + 0.002, Math.min(H, o.sill + o.height), H);
         const c = at(o.offset);
         const z = level.elevation + o.sill;
+        if (n) {
+          // Trim round the outside of the opening, standing a little proud of the siding.
+          const deep = w.thickness / 2 + 0.015, off = add(c, mul(n, deep / 2));
+          for (const s of [-1, 1]) part('Trim', 0.05, o.height, deep, m.frame, add(off, mul(d, s * (o.width / 2 - 0.025))), z, angle, false);
+          part('Trim', o.width - 0.1, 0.05, deep, m.frame, off, z + o.height - 0.05, angle, false);
+        }
         /** Upright bars at the sides and between panes, with a rail at the top and bottom. */
         const frame = (panes: number, depth: number, name = 'Frame') => {
           for (let i = 0; i <= panes; i++) part(name, 0.06, o.height, depth, m.frame, at(o0 + 0.03 + ((o.width - 0.06) * i) / panes), z, angle, false);
           for (const y of [0, o.height - 0.06]) part(name, o.width - 0.12, 0.06, depth - 0.01, m.frame, c, z + y, angle, false);
         };
         if (o.kind === 'window') {
-          part('Glass', o.width, o.height, 0.03, m.glass, c, z, angle, false);
+          part('Glass', o.width - 0.04, o.height - 0.04, 0.03, m.glass, c, z + 0.02, angle, false);
           part('Sill', o.width, 0.05, w.thickness + 0.04, m.frame, c, z - 0.045, angle, false);
           frame(o.panels ?? 1, 0.08);
         } else if (o.style === 'slide') {
-          part('Door glass', o.width, o.height, 0.03, m.glass, c, z, angle, false);
+          part('Door glass', o.width - 0.04, o.height - 0.04, 0.03, m.glass, c, z + 0.02, angle, false);
           frame(Math.max(2, o.panels ?? 2), 0.08, 'Door frame');
         } else if (o.style === 'overhead') {
           // Four sections with a shadow line between them, set back a little from the outside.
-          const back = n ? mul(n, -0.02) : ([0, 0] as Vec2), hS = o.height / 4;
+          const back = n ? mul(n, 0.03) : ([0, 0] as Vec2), hS = o.height / 4;
           for (let i = 0; i < 4; i++) part('Garage door', o.width - 0.02, hS - 0.015, 0.05, m.garageDoor, add(c, back), z + i * hS, angle, false);
-          part('Garage door back', o.width - 0.02, o.height, 0.02, m.frame, c, z, angle, false);
+          part('Garage door back', o.width - 0.04, o.height - 0.03, 0.02, m.frame, c, z + 0.01, angle, false);
         } else {
           const leaf = o.width - 0.02;
           if (opts.openDoors && !n) {
             // Turned a right angle about its hinge, clear of the opening, on the side it swings to.
             const side = o.swingSide === 'right' ? -1 : 1, hinge = at((o.hinge ?? 'start') === 'start' ? o0 : o1);
-            part('Inside door', leaf, o.height - 0.01, 0.04, m.door, add(hinge, mul(perp(d), side * (w.thickness / 2 + leaf / 2))), level.elevation, angle + Math.PI / 2);
+            part('Inside door', leaf, o.height - 0.025, 0.04, m.door, add(hinge, mul(perp(d), side * (w.thickness / 2 + leaf / 2))), level.elevation + 0.015, angle + Math.PI / 2);
           } else part(n ? 'Front door' : 'Inside door', leaf, o.height - 0.01, 0.04, n ? m.frame : m.door, c, level.elevation, angle);
         }
         s = o1;
@@ -238,6 +259,6 @@ export function buildModel(project: Project, opts: BuildOptions = {}): THREE.Gro
     }
     root.add(g);
   });
-  if (opts.woods && levels.length) { const w = woodsMesh(project, levels[0].elevation - levels[0].slab); if (w) root.add(w); }
+  if (opts.woods && levels.length) { const w = woodsMesh(project, levels[0].elevation - levels[0].slab); if (w) root.add(w); root.add(...pavingMeshes(project, levels[0].elevation - levels[0].slab)); }
   return root;
 }
