@@ -19,6 +19,8 @@ The reason: Atrium is published under the GNU AGPL-3.0-or-later, and the owner m
 other terms later. That needs permission from everyone whose code is in it, so it has to be agreed
 before the code goes in.
 
+This covers `integrations/unreal` too, even though that folder is under the MIT License.
+
 If you'd like to contribute code, open an issue and say what you have in mind. Please don't paste the
 code into the issue.
 
