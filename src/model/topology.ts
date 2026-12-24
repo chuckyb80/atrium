@@ -17,6 +17,8 @@ export interface Face {
   /** The wall each polygon edge i -> i+1 lies on. */
   edgeWalls: string[];
   area: number;
+  /** Outer edges of walled blocks that stand free inside this face, clockwise. */
+  holes: Face[];
 }
 
 export interface Room {
@@ -29,6 +31,9 @@ export interface Room {
   outline: Vec2[];
   /** Net (finished) outline, inset by half the bounding wall thicknesses. */
   net: Vec2[];
+  /** Blocks of other rooms standing free inside this one: centre lines, and finished faces. */
+  holes: Vec2[][];
+  netHoles: Vec2[][];
   area: number;
   netArea: number;
   label: Vec2;
@@ -135,10 +140,17 @@ export function faces(walls: Wall[]): { inner: Face[]; outer: Face[]; degree: Ma
         he = around[(twinIdx - 1 + around.length) % around.length];
       } while (he !== start && ++guard < 10000);
       const area = signedArea(poly);
-      (area > 1e-6 ? inner : outer).push({ polygon: poly, edgeWalls: ws, area });
+      (area > 1e-6 ? inner : outer).push({ polygon: poly, edgeWalls: ws, area, holes: [] });
     }
   }
-  return { inner, outer, degree, points };
+  // A block that stands free inside a room is a hole in that room, not the outside of the building.
+  const outside = outer.filter((o) => {
+    const p = o.polygon[0];
+    const around = inner.filter((r) => !r.polygon.includes(p) && pointInPolygon(p, r.polygon)).sort((a, b) => a.area - b.area)[0];
+    around?.holes.push(o);
+    return !around;
+  });
+  return { inner, outer: outside, degree, points };
 }
 
 const USE_GUESS: [RegExp, RoomUse][] = [
@@ -152,6 +164,25 @@ const USE_GUESS: [RegExp, RoomUse][] = [
 ];
 export const guessUse = (name: string): RoomUse => USE_GUESS.find(([re]) => re.test(name))?.[1] ?? 'living';
 
+/** Inside a room, and not inside a block of other rooms that stands in it. */
+export const inRoom = (r: Pick<Room, 'outline' | 'holes'>, p: Vec2) => pointInPolygon(p, r.outline) && !r.holes.some((h) => pointInPolygon(p, h));
+
+/** Where a name fits: the middle, or the roomiest spot if the middle is not in the room. */
+function labelSpot(net: Vec2[], holes: Vec2[][]): Vec2 {
+  const within = (p: Vec2) => pointInPolygon(p, net) && !holes.some((h) => pointInPolygon(p, h));
+  const c = centroid(net);
+  if (within(c)) return c;
+  const xs = net.map((p) => p[0]), ys = net.map((p) => p[1]), x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, h = Math.max(...ys) - y0;
+  let best = c, room = 0;
+  for (let i = 1; i < 32; i++) for (let j = 1; j < 32; j++) {
+    const p: Vec2 = [x0 + (w * i) / 32, y0 + (h * j) / 32];
+    if (!within(p)) continue;
+    const d = Math.min(...[net, ...holes].flatMap((r) => r.map((a, k) => projectToSegment(p, a, r[(k + 1) % r.length]).d)));
+    if (d > room) { best = p; room = d; }
+  }
+  return best;
+}
+
 export function levelTopology(project: Project, levelId: string): LevelTopology {
   const walls = project.walls.filter((w) => w.level === levelId);
   const byId = new Map(walls.map((w) => [w.id, w]));
@@ -159,21 +190,23 @@ export function levelTopology(project: Project, levelId: string): LevelTopology 
   const tags = project.rooms.filter((r) => r.level === levelId);
   const rooms: Room[] = f.inner.map((face, i) => {
     const outline = simplifyRing(face.polygon);
-    const thick = face.edgeWalls.map((w) => (byId.get(w)?.thickness ?? 0.1) / 2);
+    const holes = face.holes.map((h) => simplifyRing(h.polygon));
     // simplifyRing may drop collinear vertices; recompute per-edge thickness by matching edges to walls.
-    const dists = outline.map((p, k) => {
-      const q = outline[(k + 1) % outline.length];
+    const finished = (ring: Vec2[], edgeWalls: string[]) => insetPolygon(ring, ring.map((p, k) => {
+      const q = ring[(k + 1) % ring.length];
       const mid: Vec2 = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
-      let best = thick[0] ?? 0.05, bd = Infinity;
+      let best = (byId.get(edgeWalls[0])?.thickness ?? 0.1) / 2, bd = Infinity;
       for (const w of walls) {
         const d = projectToSegment(mid, w.a, w.b).d;
         if (d < bd) { bd = d; best = w.thickness / 2; }
       }
       return best;
-    });
-    const net = insetPolygon(outline, dists);
-    const tag = tags.find((t) => pointInPolygon(t.point, outline));
-    const netArea = Math.max(0, signedArea(net));
+    }));
+    const net = finished(outline, face.edgeWalls);
+    // Holes run clockwise, so the same step to the left grows them by half a wall.
+    const netHoles = face.holes.map((h, k) => finished(holes[k], h.edgeWalls));
+    const tag = tags.find((t) => inRoom({ outline, holes }, t.point));
+    const netArea = Math.max(0, signedArea(net) + netHoles.reduce((s, h) => s + signedArea(h), 0));
     const name = tag?.name ?? `Room ${i + 1}`;
     return {
       id: tag?.id ?? `face_${levelId}_${i}`,
@@ -183,9 +216,11 @@ export function levelTopology(project: Project, levelId: string): LevelTopology 
       tag,
       outline,
       net,
-      area: face.area,
+      holes,
+      netHoles,
+      area: face.area + face.holes.reduce((s, h) => s + h.area, 0),
       netArea,
-      label: tag ? tag.point : centroid(net),
+      label: tag ? tag.point : labelSpot(net, netHoles),
     };
   });
   const exterior = new Map<string, Vec2>();
@@ -252,7 +287,9 @@ export function wallSolids(project: Project, levelId: string, cutOpenings = true
 
 /** The building footprint of a level: outer rings of the merged walls, holes filled. */
 export function footprint(project: Project, levelId: string): Vec2[][] {
-  return wallSolids(project, levelId, false).map((poly) => poly[0]);
+  const rings = wallSolids(project, levelId, false).map((poly) => poly[0]);
+  // Blocks that stand free inside the building are already covered by it.
+  return rings.filter((r) => !rings.some((o) => o !== r && pointInPolygon(r[0], o)));
 }
 
 export function wallLength(w: Wall) { return dist(w.a, w.b); }

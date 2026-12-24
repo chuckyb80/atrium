@@ -3,7 +3,7 @@
 // Atrium and Unreal stay separate programs that pass files (their licences do not mix).
 import { boxAdd, boxValid, emptyBox, norm, perp, pointInPolygon, projectToSegment, sub } from '../model/geometry';
 import { ridgeHeight, roofEdge, topOf } from '../model/roof';
-import { levelTopology } from '../model/topology';
+import { inRoom, levelTopology } from '../model/topology';
 import type { Project, Vec2 } from '../model/types';
 import { WATER } from '../drawing/site';
 import { buildingCentre, groundFootprint } from '../site/place';
@@ -85,7 +85,7 @@ export function unrealScene(project: Project, sun: Sun | null, sunLabel: string)
     const corners = [...x.net].sort((p, q) => Math.hypot(q[0] - m[0], q[1] - m[1]) - Math.hypot(p[0] - m[0], p[1] - m[1]));
     const corner = corners.find((p) => doors.every((d) => Math.hypot(d[0] - p[0], d[1] - p[1]) > 1.7)) ?? corners[0];
     const inward = norm(sub(m, corner)), at: Vec2 = [corner[0] + inward[0] * 0.45, corner[1] + inward[1] * 0.45];
-    if (!pointInPolygon(at, x.net)) continue;
+    if (!pointInPolygon(at, x.net) || !inRoom(x, at)) continue;
     cameras.push({ name: `${x.name} (${l.name})`, at: toUnreal(at, l.elevation + EYE), look: toUnreal([m[0] + inward[0], m[1] + inward[1]], l.elevation + 1.3), lens: 18 });
   }
 
@@ -94,7 +94,7 @@ export function unrealScene(project: Project, sun: Sun | null, sunLabel: string)
     if (!on || q.ends[i] !== 'gable') return;
     const [x0, y0, x1, y1] = q.rect, alongX = q.ridge === 'x', s = i ? -1 : 1;
     const g: Vec2 = alongX ? [i ? x1 : x0, (y0 + y1) / 2] : [(x0 + x1) / 2, i ? y1 : y0];
-    const at = [6.5, 5.5, 4.5, 3.5, 2.5].map((d): Vec2 => (alongX ? [g[0] + s * d, g[1]] : [g[0], g[1] + s * d])).find((p) => levels.some((l) => levelTopology(project, l.id).rooms.some((x) => pointInPolygon(p, x.net))));
+    const at = [6.5, 5.5, 4.5, 3.5, 2.5].map((d): Vec2 => (alongX ? [g[0] + s * d, g[1]] : [g[0], g[1] + s * d])).find((p) => levels.some((l) => levelTopology(project, l.id).rooms.some((x) => inRoom(x, p))));
     const l = levels[levels.length - 1];
     if (at) cameras.push({ name: `Out through the glass (${q.name})`, at: toUnreal(at, l.elevation + EYE), look: toUnreal(g, l.elevation + 2), lens: 16 });
   });

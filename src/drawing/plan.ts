@@ -132,7 +132,7 @@ export function planDrawing(project: Project, levelId: string): Drawing {
 
   for (const r of topo.rooms) {
     const f = r.use ? FLOOR_FILL[r.use] : undefined;
-    if (f) prims.push(poly(r.net, 'A-FLOR', { fill: f, stroke: undefined }));
+    if (f) prims.push({ ...poly(r.net, 'A-FLOR', { fill: f, stroke: undefined }), rings: [r.net, ...r.netHoles] });
   }
   for (const r of topo.rooms) {
     if (/stair/i.test(r.name)) prims.push(...stairPrims(r.net));

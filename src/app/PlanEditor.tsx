@@ -3,7 +3,7 @@ import { planDrawing } from '../drawing/plan';
 import { primToSvg, svgDefs } from '../drawing/svg';
 import { add, dist, dot, eq, lineIntersection, mul, norm, perp, pointInPolygon, projectToSegment, round, sub } from '../model/geometry';
 import { addOpening, addWall, moveNode, moveWall, wallsAtNode } from '../model/edit';
-import { clampOffset, levelTopology, openingRect } from '../model/topology';
+import { clampOffset, inRoom, levelTopology, openingRect } from '../model/topology';
 import type { Vec2, Wall } from '../model/types';
 import { store, useStore } from './store';
 
@@ -168,7 +168,7 @@ export function PlanEditor() {
         drag.current = { kind: 'wall', id: w.id, last: p, n: perp(norm(sub(w.b, w.a))) };
         return;
       }
-      const room = topo.rooms.find((r) => pointInPolygon(p, r.outline));
+      const room = topo.rooms.find((r) => inRoom(r, p));
       store.set({ selection: room ? { kind: 'room', id: room.id, point: room.label } : null });
       if (!room) drag.current = { kind: 'pan', start: [e.clientX, e.clientY], vp };
       return;
@@ -196,7 +196,7 @@ export function PlanEditor() {
       return;
     }
     if (tool === 'room') {
-      const room = topo.rooms.find((r) => pointInPolygon(p, r.outline));
+      const room = topo.rooms.find((r) => inRoom(r, p));
       const name = window.prompt('Room name', room?.tag?.name ?? '');
       if (!name) return;
       store.edit((pr) => {

@@ -198,7 +198,7 @@ export function toIfc(project: Project, opts: { author?: string; timestamp?: str
     const spaces: string[] = [];
     for (const r of levelTopology(project, level.id).rooms) {
       const spPl = placement(stPl, [0, 0, 0]);
-      const sp = s.add(`IFCSPACE(${G(r.id + '/space')},$,${str(r.name)},$,$,${spPl},${shape(extrude(polyProfile(r.net), level.height - level.slab))},${str(r.name)},.ELEMENT.,.INTERNAL.,$)`);
+      const sp = s.add(`IFCSPACE(${G(r.id + '/space')},$,${str(r.name)},$,$,${spPl},${shape(extrude(polyProfile(r.net, r.netHoles), level.height - level.slab))},${str(r.name)},.ELEMENT.,.INTERNAL.,$)`);
       spaces.push(sp);
       const q = s.add(`IFCQUANTITYAREA('NetFloorArea',$,$,${num(r.netArea)},$)`);
       const qg = s.add(`IFCQUANTITYAREA('GrossFloorArea',$,$,${num(r.area)},$)`);
