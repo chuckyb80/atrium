@@ -224,7 +224,8 @@ describe('sloped roofs', () => {
       expect(sectionDrawing(p, { id: 'x', name: 'x', axis: 'x', at: a / 2 + 0.01, look: 1 }).prims.length).toBeGreaterThan(5);
       expect(roofPlanDrawing(p)!.prims.length).toBeGreaterThan(5);
       buildModel(p).traverse((o) => { if (o.name === 'Roof') expect(Number.isFinite(volume(o))).toBe(true); });
-      expect(toIfc(p)).not.toMatch(/NaN|Infinity|undefined/);
+      // Quoted text holds random ids, which can spell NaN by chance.
+      expect(toIfc(p).replace(/'[^']*'/g, '')).not.toMatch(/NaN|Infinity|undefined/);
     }
   });
 });
